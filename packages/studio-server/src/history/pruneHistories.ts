@@ -4,7 +4,7 @@ import { readdirSync, renameSync, statSync } from "node:fs";
 import { lstat, readdir, rm } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { isSafePath } from "../helpers/safePath.js";
+import { isSafePathOff } from "../helpers/projectDisk.js";
 import {
   ID_PATH,
   isHistoryId,
@@ -16,6 +16,7 @@ import {
   readRecordOffThread,
   statOffThread,
 } from "./historyId.js";
+import { readLog, tookOnlyCopy } from "./historyLog.js";
 import {
   HistoryBusyError,
   readPlainFile,
@@ -197,6 +198,13 @@ async function recheckAndMoveAway(historyRoot: string, id: string, run: PruneRun
   return { projectDir, trash };
 }
 
+async function holdsNoOnlyCopy(home: string): Promise<boolean> {
+  return readLog(join(home, "log.jsonl"), () => {}).then(
+    (log) => !log || !tookOnlyCopy(log, () => true),
+    () => false,
+  );
+}
+
 /** The folder a history was recorded for, when that project is gone; null while it may still need its history. Its
  * folder is read off the thread: a project not opened in weeks may sit on a slow, cloud or unmounted disk. */
 async function abandonedProject(home: string, id: string, run: PruneRun): Promise<string | null> {
@@ -204,9 +212,9 @@ async function abandonedProject(home: string, id: string, run: PruneRun): Promis
   const dir = record?.dir;
   if (!record || typeof dir !== "string") return null;
   if (
-    !run.lowDisk &&
+    !(run.lowDisk && (await holdsNoOnlyCopy(home))) &&
     run.now - (await lastUsedOffThread(home)) < KEEP_GONE_PROJECT_HISTORY_MS &&
-    !isSafePath(run.tempDir, dir)
+    !(await isSafePathOff(run.tempDir, dir))
   )
     return null;
   return (await projectGone(dir, id, record, run)) ? dir : null;
@@ -243,11 +251,11 @@ async function diskStillHere(
   if (typeof record.dev === "number") {
     if (stat.dev === record.dev) return true;
     if (at === dir) return false;
-    if (isSafePath(tempDir, dir)) return true;
+    if (await isSafePathOff(tempDir, dir)) return true;
     return onHomeDisk(dir, at, stat.dev, homeDir);
   }
   // Recorded before `dev`: a missing folder may sit on an unmounted disk, so only an emptied folder or temp counts.
-  return at === dir || isSafePath(tempDir, at);
+  return at === dir || (await isSafePathOff(tempDir, at));
 }
 
 async function onHomeDisk(
@@ -256,7 +264,7 @@ async function onHomeDisk(
   ancestorDev: number,
   homeDir: string,
 ): Promise<boolean> {
-  if (dirname(homeDir) === homeDir || !isSafePath(homeDir, dir)) return false;
+  if (dirname(homeDir) === homeDir || !(await isSafePathOff(homeDir, dir))) return false;
   if ((await statOffThread(homeDir))?.dev !== ancestorDev) return false;
   return hasEntriesOffThread(ancestor);
 }

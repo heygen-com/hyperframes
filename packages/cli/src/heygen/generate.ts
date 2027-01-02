@@ -4,6 +4,8 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { replaceFileAtomically } from "@hyperframes/core/atomic-file";
+import { outputConflict } from "@hyperframes/core/file-id";
+import { indexPath, manifestPath, recordInPlace } from "../media-use/lib/manifest.mjs";
 import { makeOutputFolder } from "../utils/outputFolder.js";
 import { tmpdir } from "node:os";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -24,6 +26,7 @@ import type {
 import { findCuts, signatures } from "../measure/cuts.js";
 import {
   Fix,
+  assertSeparateOutput,
   ffmpegInput,
   ffmpegToFile,
   probeVideo,
@@ -704,6 +707,7 @@ function fitAspect(out: string, aspect: string): string | undefined {
       ...["-preset", "slow", "-pix_fmt", "yuv420p", "-c:a", "copy"],
     ],
     out,
+    [],
   );
   return `HeyGen returned ${width}x${height} for ${aspect}; cropped to ${w}x${h} (centre), not stretched`;
 }
@@ -724,7 +728,7 @@ export function dropStrayStreams(out: string): string | undefined {
   }
   const args = strayStreamRemux(out, types);
   if (!args) return;
-  ffmpegToFile(args, out);
+  ffmpegToFile(args, out, []);
   const dropped = types.filter((t) => t !== "video" && t !== "audio");
   const kinds = [...new Set(dropped)].join(" and ");
   return `dropped ${dropped.length} ${kinds} stream${dropped.length > 1 ? "s" : ""} HeyGen added; picture and sound copied as they were`;
@@ -878,9 +882,22 @@ export function checkOutInside(out: string, cwd = process.cwd()): string | undef
   return project;
 }
 
+function checkGenerationFiles(out: string, project: string | null, inputs: string[]): void {
+  assertSeparateOutput(out, inputs);
+  if (
+    project &&
+    [manifestPath(project), indexPath(project)].some((path) => outputConflict(path, inputs, "file"))
+  ) {
+    throw new Fix(
+      "A project record would overwrite an input file",
+      "keep the inputs separate from the project's manifest and index",
+    );
+  }
+}
+
 /** What the real call would refuse, checked without sending anything: `--plan` prices only a request that would run.
  *  The route's body runs with a stand-in for the media, so its required flags and conflicts are checked as sent. */
-export function checkRequest(r: GenerateRequest): void {
+export function checkRequest(r: GenerateRequest) {
   const route = routeOf(r.type);
   if (!route.ext.includes(extname(r.out).toLowerCase()))
     throw new Fix(`--out ${r.out} does not fit a ${r.type}`, `--out assets/name${route.ext[0]}`);
@@ -890,7 +907,20 @@ export function checkRequest(r: GenerateRequest): void {
     needFile(path);
     return NO_FILE;
   });
+  // The project record lists supplied files even when the selected route ignores them.
+  const inputs = [
+    r.video,
+    r.audio,
+    r.motion,
+    r.photo,
+    r.firstFrame,
+    ...(r.references ?? []),
+  ].filter((path): path is string => !!path);
+  const out = resolve(r.out);
+  const project = r.project ?? projectOf(dirname(out));
+  checkGenerationFiles(out, project, inputs);
   checkGuide(r);
+  return { inputs, out, project };
 }
 
 export interface Generated {
@@ -913,7 +943,7 @@ export async function generate(
   onWait?: (status: string) => void,
   credits?: number,
 ): Promise<Generated> {
-  checkRequest(r);
+  const { inputs, out, project } = checkRequest(r);
   const route = routeOf(r.type);
   await refusePlaylistLeavingItsFolder([
     ...assetsOf(r),
@@ -921,9 +951,7 @@ export async function generate(
     r.motion,
     r.audio,
   ]);
-  const out = resolve(r.out);
   makeOutputFolder(dirname(out));
-  const project = r.project ?? projectOf(dirname(out));
   const work = mkdtempSync(join(tmpdir(), "hf-generate-"));
   try {
     const sources = assetsOf(r);
@@ -964,7 +992,9 @@ export async function generate(
         `could not download the result (${res.status})`,
         "run the same command again; it re-reads the job",
       );
-    replaceFileAtomically(out, Buffer.from(await res.arrayBuffer()));
+    const downloaded = Buffer.from(await res.arrayBuffer());
+    checkGenerationFiles(out, project, inputs);
+    replaceFileAtomically(out, downloaded);
     const ms = { upload: sentAt - began, heygen: doneAt - sentAt, download: Date.now() - doneAt };
     const charged = chargedCredits(job);
     const notes: string[] = [];
@@ -1003,7 +1033,6 @@ export async function generate(
       }
     let ledger: string | undefined;
     if (project) {
-      const { recordInPlace } = await import("../media-use/lib/manifest.mjs");
       const { regenerateIndex } = await import("../media-use/lib/index-gen.mjs");
       const describe = (p?: string) =>
         p ? relative(project, resolve(p)).split("\\").join("/") : undefined;

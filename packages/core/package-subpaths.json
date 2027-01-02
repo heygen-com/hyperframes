@@ -92,6 +92,12 @@
       "types": "./dist/atomicFile.d.ts",
       "environments": ["bun", "node"]
     },
+    "./file-id": {
+      "source": "./src/fileId.ts",
+      "runtime": "./dist/fileId.js",
+      "types": "./dist/fileId.d.ts",
+      "environments": ["bun", "node"]
+    },
     "./page-progress": {
       "source": "./src/pageProgress.ts",
       "runtime": "./dist/pageProgress.js",
@@ -258,6 +264,12 @@
       "source": "./src/gsapCdn.ts",
       "runtime": "./dist/gsapCdn.js",
       "types": "./dist/gsapCdn.d.ts",
+      "environments": ["browser", "bun", "node"]
+    },
+    "./capitalize-words": {
+      "source": "./src/utils/capitalizeWords.ts",
+      "runtime": "./dist/utils/capitalizeWords.js",
+      "types": "./dist/utils/capitalizeWords.d.ts",
       "environments": ["browser", "bun", "node"]
     },
     "./parse-url": {

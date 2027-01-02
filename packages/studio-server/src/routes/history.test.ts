@@ -4,6 +4,7 @@ import {
   previewProof,
   STUDIO_KEY_HEADER,
   studioClientKey,
+  studioLinkCodeState,
 } from "@hyperframes/core/preview-proof";
 import {
   existsSync,
@@ -135,6 +136,29 @@ async function demoProject({ quietMs }: { quietMs?: number } = {}) {
 }
 
 describe("history routes", () => {
+  it("undoes and redoes an edit that also took an earlier version's empty tags out", async () => {
+    const pair = '<head data-hf-id="hf-1"></head><body data-hf-id="hf-2"></body>';
+    const damaged =
+      `<!DOCTYPE html>\n<html>\n<head>\n</head>\n<body>\n<div data-composition-id="main" data-duration="4">${pair}` +
+      `<video id="a" src="a.mp4" data-start="0" data-duration="4"></video></div>\n</body>\n</html>\n`;
+    const { file, api, post, put } = lazyHistoryProject();
+    expect((await put(damaged)).status).toBe(200);
+    await post("/checkpoint", {});
+    const split = await api.request("/projects/demo/file-mutations/split-element/index.html", {
+      method: "POST",
+      body: JSON.stringify({ target: { id: "a" }, splitTime: 2, newId: "b" }),
+    });
+    expect(await split.json()).toMatchObject({ ok: true, changed: true });
+    const repaired = readFileSync(file, "utf-8");
+    expect(repaired).not.toContain(pair);
+    expect(repaired).toContain('id="b"');
+    await post("/checkpoint", {});
+    expect((await post("/step", { direction: "back" })).status).toBe(200);
+    expect(readFileSync(file, "utf-8")).toBe(damaged);
+    expect((await post("/step", { direction: "forward" })).status).toBe(200);
+    expect(readFileSync(file, "utf-8")).toBe(repaired);
+  });
+
   it.each([
     ["outside", 0],
     ["agent turn", 0],
@@ -846,12 +870,29 @@ describe("history routes", () => {
   });
 
   it("send Studio's edit to the process that owns the history, so it is the person's entry there", async () => {
-    const { projectDir, owner, desktop, keys } = await ownedElsewhere();
+    const { projectDir, owner, desktop, keys, api } = await ownedElsewhere();
     writeFileSync(join(projectDir, "index.html"), "B");
 
-    const claim = await desktop("/claim", { label: "Color", paths: ["index.html"] });
+    const request = new Request("http://localhost/projects/demo/history/claim", {
+      method: "POST",
+      body: JSON.stringify({ label: "Color", paths: ["index.html"] }),
+    });
+    const start = Math.floor(Date.now() / 1000) * 1000 + 900;
+    vi.useFakeTimers({ toFake: ["Date"], now: start });
+    cleanup.push(() => vi.useRealTimers());
+    const read = request.arrayBuffer.bind(request);
+    vi.spyOn(request, "arrayBuffer").mockImplementation(async () => {
+      const body = await read();
+      vi.setSystemTime(start + 29_200);
+      return body;
+    });
+    const claim = await api.request(request);
     expect(claim.status).toBe(200);
-    expect(keys).toEqual([studioClientKey()]);
+    expect(Date.now()).toBe(start + 29_200);
+    expect(keys.length).toBe(1);
+    const key = studioClientKey()!;
+    expect(studioLinkCodeState(keys[0], key)).toBe("valid");
+    expect(studioLinkCodeState(keys[0], key, Date.now() + 30_000)).toBe("expired");
     expect(owner.list().at(-1)).toMatchObject({ label: "Color", who: { name: "You" } });
     expect(await (await desktop("/step", { direction: "back" })).json()).toMatchObject({
       ok: true,
@@ -940,7 +981,7 @@ async function ownedElsewhere(advertised?: string, proves = true) {
   } as unknown as StudioApiAdapter);
   const desktop = (path: string, body: object) =>
     api.request(`/projects/demo/history${path}`, { method: "POST", body: JSON.stringify(body) });
-  return { projectDir, historyRoot, ownerUrl, owner, desktop, keys };
+  return { projectDir, historyRoot, ownerUrl, owner, desktop, keys, api };
 }
 
 it("checkpoints pending writes without closing an agent window", async () => {

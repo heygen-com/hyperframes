@@ -1,6 +1,9 @@
 import { networkTimelineRegistrations } from "../networkTimeline";
 import { replaceBlockComments } from "../linearScans";
 import postcss from "postcss";
+import { parseCss } from "@hyperframes/parsers/postcss";
+import { parseHTML } from "@hyperframes/parsers/linkedom";
+import { elementSelectors, isKeyframesRule } from "../cssRules";
 import { styleRoot } from "../styleRoots";
 import {
   gsapCallOffset,
@@ -57,12 +60,15 @@ async function loadGsapScriptMotionPathFirstUseIndex(): Promise<(script: string)
 }
 import type { LintContext } from "../context";
 import type { HyperframeLintFinding, LintRule } from "../types";
-import type { OpenTag } from "../utils";
+import type { OpenTag, Stage } from "../utils";
 import {
+  pixels,
+  stageOf,
   readAttr,
   readTagAttr,
   readDecodedAttr,
   truncateSnippet,
+  stripCssComments,
   stripJsComments,
   hasCaptionStyles,
   WINDOW_TIMELINE_ASSIGN_PATTERN,
@@ -311,7 +317,7 @@ function collectStaticCssVariableDefinitions(
     ...styles.map((style) => style.content),
     ...tags.map((tag) => readDecodedAttr(tag.raw, "style") ?? ""),
   ];
-  const definitionPattern = /(?:^|[;{])\s*(--[A-Za-z0-9_-]+)\s*:/gm;
+  const definitionPattern = /(?:^|[;{])[^\S\r\n\u2028\u2029]*(--[A-Za-z0-9_-]+)\s*:/gm;
   for (const source of sources) {
     const withoutComments = replaceBlockComments(source, " ");
     for (const match of withoutComments.matchAll(definitionPattern)) {
@@ -483,6 +489,55 @@ function styleHasOpaqueBackground(style: string): boolean {
   return true;
 }
 
+const SIMPLE_SELECTOR = /^[#.][A-Za-z0-9_-]+$/;
+const CAN_EXPAND_PAINT =
+  /^(?:all$|min-|padding|border(?!-radius)|transform$|scale$|rotate$|translate$|zoom$|inline-size$|block-size$|box-shadow$|outline|filter$|animation)/i;
+
+function smallerOverlayCheck({ source, styles, rootTag }: LintContext) {
+  const stage = stageOf(rootTag);
+  let document: Document | undefined;
+  return (tag: OpenTag, selector: string, style: string): boolean => {
+    if (!stage || !/(?:width|height)\s*:/i.test(style)) return false;
+    const box: Partial<Stage> = {};
+    let uncertain = false;
+    const inspect = (node: postcss.ChildNode) => {
+      if (node.type === "atrule") uncertain = true;
+      if (node.type !== "decl") return;
+      const prop = node.prop.toLowerCase();
+      if (CAN_EXPAND_PAINT.test(prop.replace(/^-webkit-/, ""))) uncertain = true;
+      if (prop !== "width" && prop !== "height") return;
+      // A conditional rule can override a size, but cannot prove the size on screen.
+      const nested = node.parent?.type === "rule" && node.parent.parent?.type !== "root";
+      const size = pixels(node.value);
+      if (box[prop] !== undefined || nested || size === undefined) uncertain = true;
+      else box[prop] = size;
+    };
+
+    try {
+      parseCss(readTagAttr(tag, "style") ?? "").each(inspect);
+      if (styles.length) {
+        // A compound selector can override a simple rule that made the overlay look small.
+        if (!SIMPLE_SELECTOR.test(selector)) return false;
+        document ??= parseHTML(source).document;
+        const matches = document.querySelectorAll(selector);
+        if (matches.length !== 1 || !matches[0]) return false;
+        const element = matches[0];
+        for (const block of styles) {
+          styleRoot(block).walkRules((rule) => {
+            if (isKeyframesRule(rule)) return;
+            if (elementSelectors(rule).some((token) => element.matches(token))) rule.each(inspect);
+          });
+        }
+      }
+    } catch {
+      return false;
+    }
+    // Zero insets stretch an omitted side. Only exempt boxes covering at most half the frame.
+    const area = (box.width ?? stage.width) * (box.height ?? stage.height);
+    return !uncertain && area <= (stage.width * stage.height) / 2;
+  };
+}
+
 function styleLooksFullFrameOverlay(style: string): boolean {
   const position = readStyleProperty(style, "position")?.toLowerCase();
   if (position !== "fixed" && position !== "absolute") return false;
@@ -498,7 +553,8 @@ function styleLooksFullFrameOverlay(style: string): boolean {
 // The `[selectorList, body]` pairs `/(?<![^{}])([^{}]+)\{([^}]+)\}/g` matches, found in linear
 // time: a run of non-braces, then `{`, then everything up to the next `}`. The next `}` is cached,
 // because rescanning for it from every `{` is quadratic on a style with many `{` and no `}`.
-function styleRuleBodies(css: string): Array<[selectorList: string, body: string]> {
+function styleRuleBodies(source: string): Array<[selectorList: string, body: string]> {
+  const css = stripCssComments(source);
   const out: Array<[string, string]> = [];
   let start = 0;
   let close = 0;
@@ -527,7 +583,7 @@ function collectSimpleStyleRules(styles: LintContext["styles"]): Map<string, str
       if (!selectorList || !body) continue;
       for (const selector of selectorList.split(",")) {
         const token = selector.trim();
-        if (!/^[#.][A-Za-z0-9_-]+$/.test(token)) continue;
+        if (!SIMPLE_SELECTOR.test(token)) continue;
         rules.set(token, `${rules.get(token) || ""};${body}`);
       }
     }
@@ -658,7 +714,9 @@ function extractStandaloneGsapTransformCalls(script: string): GsapTransformCall[
     const method = match[1] ?? "set";
     const selector = match[3] ?? "";
     const propsBody = match[4] ?? "";
-    const properties = [...propsBody.matchAll(/([A-Za-z_$][\w$]*)\s*:/g)].map((m) => m[1] ?? "");
+    const properties = [...propsBody.matchAll(/(?<![\w$])([A-Za-z_$][\w$]*)\s*:/g)].map(
+      (m) => m[1] ?? "",
+    );
     calls.push({ method, selector, properties, raw: truncateSnippet(match[0]) ?? match[0] });
   }
   return calls;
@@ -915,8 +973,7 @@ function sliceExpression(source: string, start: number): string {
 type ParsedFunctionValue = { firstParam: string | null; body: string };
 
 function normalizeFirstParam(raw: string): string | null {
-  let param = raw.trim().replace(/=.*$/, "").trim();
-  param = param.replace(/\s*:\s*[\w$|<>,\s[\].]+$/, "").trim();
+  const param = (raw.split(/[=:]/)[0] ?? "").trim();
   if (!param || /^[[{]/.test(param)) return null;
   if (!/^[A-Za-z_$][\w$]*$/.test(param)) return null;
   return param;
@@ -926,7 +983,7 @@ function normalizeFirstParam(raw: string): string | null {
 function parseFunctionValueSource(code: string): ParsedFunctionValue | null {
   const src = code.trim();
   const match =
-    src.match(/^(?:async\s+)?function\s*[\w$]*\s*\(([^)]*)\)/) ??
+    src.match(/^(?:async\s+)?function(?:\s+[\w$]+)?\s*\(([^)]*)\)/) ??
     src.match(/^(?:async\s*)?\(([^)]*)\)\s*=>/) ??
     src.match(/^(?:async\s*)?([A-Za-z_$][\w$]*)\s*=>/);
   if (!match) return null;
@@ -1088,11 +1145,13 @@ function resolveScriptElementTokens(
     for (const token of targetedSelectorTokens(match[3] ?? "")) add(match[1] ?? "", token);
   }
   for (const match of source.matchAll(
-    /\b([A-Za-z_$][\w$]*)\.setAttribute\(\s*(["'])class\2\s*,\s*(["'])([^"'`]*)\3/g,
+    /(?<![\w$])([A-Za-z_$][\w$]*)\.setAttribute\(\s*(["'])class\2\s*,\s*(["'])([^"'`]*)\3/g,
   )) {
     for (const cls of (match[4] ?? "").split(/\s+/).filter(Boolean)) add(match[1] ?? "", `.${cls}`);
   }
-  for (const match of source.matchAll(/\b([A-Za-z_$][\w$]*)\.className\s*=\s*(["'])([^"'`]*)\2/g)) {
+  for (const match of source.matchAll(
+    /(?<![\w$])([A-Za-z_$][\w$]*)\.className\s*=\s*(["'])([^"'`]*)\2/g,
+  )) {
     for (const cls of (match[3] ?? "").split(/\s+/).filter(Boolean)) add(match[1] ?? "", `.${cls}`);
   }
   return tokensByVar;
@@ -1130,7 +1189,7 @@ function gsapDasharrayValueLooksMultiComponent(valueSource: string): boolean {
 /** Byte ranges of every function body (declarations, expressions, block arrows). */
 function collectFunctionBodyRanges(source: string): Array<{ start: number; end: number }> {
   const ranges: Array<{ start: number; end: number }> = [];
-  const openerPatterns = [/\bfunction\b[^{;()]*\([^)]*\)\s*\{/g, /=>\s*\{/g];
+  const openerPatterns = [/\bfunction\b(?:(?!\bfunction\b)[^{;()])*\([^)]*\)\s*\{/g, /=>\s*\{/g];
   for (const pattern of openerPatterns) {
     let match: RegExpExecArray | null;
     while ((match = pattern.exec(source)) !== null) {
@@ -1193,21 +1252,23 @@ function cssRuleSubjects(
   return rules;
 }
 
+const CSS_TRANSFORM_VALUE = /(?<![\w-])(?:-webkit-)?transform\s*:\s*([^;]+)/;
+const CSS_OPACITY_ZERO = /(?<![\w-])(?:-webkit-)?opacity\s*:\s*0(?:\.0+)?\s*(?:;|$)/;
+
 function collectCssOpacityZeroSelectors(
   styles: LintContext["styles"],
   tags: OpenTag[],
 ): Set<string> {
   const selectors = new Set<string>();
-  const opacityExactlyZero = /opacity\s*:\s*0(?:\.0+)?\s*(?:;|$)/;
 
   for (const { declarations, subjects } of cssRuleSubjects(styles)) {
-    if (!declarations.some((declaration) => opacityExactlyZero.test(declaration))) continue;
+    if (!declarations.some((declaration) => CSS_OPACITY_ZERO.test(declaration))) continue;
     for (const subject of subjects) selectors.add(subject);
   }
 
   for (const tag of tags) {
     const inlineStyle = readAttr(tag.raw, "style");
-    if (!inlineStyle || !opacityExactlyZero.test(inlineStyle)) continue;
+    if (!inlineStyle || !CSS_OPACITY_ZERO.test(inlineStyle)) continue;
     const id = readAttr(tag.raw, "id");
     if (id) selectors.add(`#${id}`);
     for (const cls of readAttr(tag.raw, "class")?.split(/\s+/).filter(Boolean) ?? []) {
@@ -1362,7 +1423,8 @@ export const gsapRules: LintRule<LintContext>[] = [
 
   // overlapping_gsap_tweens + gsap_animates_clip_element
   // fallow-ignore-next-line complexity
-  async ({ tags, scripts, styles }) => {
+  async (ctx) => {
+    const { tags, scripts, styles } = ctx;
     const findings: HyperframeLintFinding[] = [];
     const authoredHiddenSelectors = new Set(
       scripts.flatMap((script) => [...extractStandaloneHiddenSelectors(script.content)]),
@@ -1387,14 +1449,16 @@ export const gsapRules: LintRule<LintContext>[] = [
       }
     }
 
+    const isSmaller = smallerOverlayCheck(ctx);
     const styleRules = collectSimpleStyleRules(styles);
     const reportedVisibleOverlayKeys = new Set<string>();
     const visibleOverlays = tags.flatMap((tag) => {
       const selectors = tagSimpleSelectors(tag);
-      if (selectors.length === 0) return [];
+      if (!selectors[0]) return [];
       const authoredStyle = combinedTagStyle(tag, styleRules);
       if (!authoredStyle || !styleLooksFullFrameOverlay(authoredStyle)) return [];
-      if (styleHasHiddenInitialState(authoredStyle)) return [];
+      if (styleHasHiddenInitialState(authoredStyle) || isSmaller(tag, selectors[0], authoredStyle))
+        return [];
       return [{ tag, selectors, overlayKey: readTagAttr(tag, "id") || String(tag.index) }];
     });
     const overlaysByToken = new Map<string, number[]>();
@@ -1624,7 +1688,7 @@ export const gsapRules: LintRule<LintContext>[] = [
 
     // Check <style> blocks for transform rules
     for (const { declarations, subjects } of cssRuleSubjects(styles)) {
-      const tMatch = declarations.join(";").match(/transform\s*:\s*([^;]+)/);
+      const tMatch = declarations.join(";").match(CSS_TRANSFORM_VALUE);
       if (!tMatch || !tMatch[1]) continue;
       const transformVal = tMatch[1].trim();
       for (const subject of subjects) {
@@ -1637,7 +1701,7 @@ export const gsapRules: LintRule<LintContext>[] = [
     for (const tag of tags) {
       const inlineStyle = readAttr(tag.raw, "style");
       if (!inlineStyle) continue;
-      const tMatch = inlineStyle.match(/transform\s*:\s*([^;]+)/);
+      const tMatch = inlineStyle.match(CSS_TRANSFORM_VALUE);
       if (!tMatch || !tMatch[1]) continue;
       const transformVal = tMatch[1].trim();
       // Derive selectors from the tag's id and all classes
@@ -2029,7 +2093,7 @@ export const gsapRules: LintRule<LintContext>[] = [
 
     for (const script of scripts) {
       if (script.index === -1) continue;
-      const content = script.content;
+      const content = stripJsComments(script.content);
       if (!/gsap\.timeline/.test(content)) continue;
       const hasRegistration =
         WINDOW_TIMELINE_ASSIGN_PATTERN.test(content) ||
@@ -2633,7 +2697,8 @@ export const gsapRules: LintRule<LintContext>[] = [
   // gsap_group_selector_keyframes
   ({ scripts }) => {
     const findings: HyperframeLintFinding[] = [];
-    const pattern = /\.(?:to|from|fromTo)\(\s*["']([^"']+,\s*[^"']+)["']\s*,\s*\{[^}]*keyframes/g;
+    const pattern =
+      /\.(?:to|from|fromTo)\(\s*["']([^"'][^"',]*,[^"']+)["']\s*,\s*\{[^}]*keyframes/g;
     for (const { match, snippet } of scanScriptsForRegexMatches(scripts, pattern, {
       stripComments: true,
       contextBefore: 20,
@@ -2696,7 +2761,7 @@ export const gsapRules: LintRule<LintContext>[] = [
       const reported = new Set<string>();
 
       const writerPattern =
-        /\b[\w$]+\.(set|to|fromTo)\s*\(\s*(?:(["'])([^"'`]+)\2|([A-Za-z_$][\w$]*))\s*,\s*\{/g;
+        /(?<![\w$])[\w$]+\.(set|to|fromTo)\s*\(\s*(?:(["'])([^"'`]+)\2|([A-Za-z_$][\w$]*))\s*,\s*\{/g;
       let match: RegExpExecArray | null;
       while ((match = writerPattern.exec(source)) !== null) {
         const method = match[1] ?? "";
@@ -2875,7 +2940,7 @@ export const gsapRules: LintRule<LintContext>[] = [
       const varTokens = resolveScriptElementTokens(source, documentIds);
       const functionRanges = collectFunctionBodyRanges(source);
       const createdVars = new Set(
-        [...source.matchAll(/([A-Za-z_$][\w$]*)\s*=\s*document\.createElementNS\(/g)].map(
+        [...source.matchAll(/(?<![\w$])([A-Za-z_$][\w$]*)\s*=\s*document\.createElementNS\(/g)].map(
           (m) => m[1] ?? "",
         ),
       );
@@ -2883,9 +2948,9 @@ export const gsapRules: LintRule<LintContext>[] = [
       // GSAP attr plugin (`gsap.set(wire, { attr: { d: "..." } })`). Both count,
       // with the same lexical-order semantics.
       const dAssignments = [
-        ...[...source.matchAll(/\b([A-Za-z_$][\w$]*)\.setAttribute\(\s*["']d["']\s*,/g)].map(
-          (m) => ({ varName: m[1] ?? "", index: m.index ?? 0 }),
-        ),
+        ...[
+          ...source.matchAll(/(?<![\w$])([A-Za-z_$][\w$]*)\.setAttribute\(\s*["']d["']\s*,/g),
+        ].map((m) => ({ varName: m[1] ?? "", index: m.index ?? 0 })),
         ...[
           ...source.matchAll(
             /\.(?:set|to|fromTo)\s*\(\s*([A-Za-z_$][\w$]*)\s*,\s*\{[^{}]*\battr\s*:\s*\{[^{}]*\bd\s*:/g,
@@ -2894,7 +2959,7 @@ export const gsapRules: LintRule<LintContext>[] = [
       ];
       const reported = new Set<string>();
 
-      const measurePattern = /\b([A-Za-z_$][\w$]*)\.getTotalLength\s*\(/g;
+      const measurePattern = /(?<![\w$])([A-Za-z_$][\w$]*)\.getTotalLength\s*\(/g;
       let match: RegExpExecArray | null;
       while ((match = measurePattern.exec(source)) !== null) {
         const varName = match[1] ?? "";

@@ -244,7 +244,6 @@ export function StudioApp({ readOnlyPreview = false, readOnlyPreviewReason }: St
     handleTimelineElementsDelete: timelineEditing.handleTimelineElementsDelete,
     handleDomEditElementDelete: domEditDeleteBridge,
     previewIframeRef,
-    waitForPendingDomEditSaves: previewPersistence.waitForPendingDomEditSaves,
   });
   const appHotkeys = useAppHotkeys({
     projectId,
@@ -459,11 +458,6 @@ export function StudioApp({ readOnlyPreview = false, readOnlyPreviewReason }: St
     ),
     [toolbarSession, timelineEditing.handleTimelineElementSplit],
   );
-  const handleExport = useCallback(() => {
-    void previewPersistence
-      .waitForPendingDomEditSaves()
-      .then(() => renderQueue.startRender(undefined));
-  }, [previewPersistence, renderQueue]);
   const clearConsoleErrors = useCallback(() => setConsoleErrors(null), [setConsoleErrors]);
   const panels = useStudioSidePanels(
     {
@@ -520,7 +514,6 @@ export function StudioApp({ readOnlyPreview = false, readOnlyPreviewReason }: St
                   capturing={frameCapture.capturing}
                   inspectorButtonActive={inspectorButtonActive}
                   inspectorPanelActive={inspectorPanelActive}
-                  onExport={handleExport}
                   beforeShare={previewPersistence.waitForPendingDomEditSaves}
                 />
                 {previewPersistence.domEditSaveQueuePaused && !externalFileChanges.blocked && (

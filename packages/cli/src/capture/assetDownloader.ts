@@ -705,7 +705,11 @@ const MAX_FETCH_REDIRECTS = 5;
  * isPrivateUrl on each Location. Returns null when blocked, on too many hops,
  * or on network error.
  */
-export async function safeFetch(url: string, init?: RequestInit): Promise<Response | null> {
+export async function safeFetch(
+  url: string,
+  init?: RequestInit,
+  onFinalUrl?: (url: string) => void,
+): Promise<Response | null> {
   const local = fetchLocalPageUrl(url, init);
   if (local) return local;
   let current = url;
@@ -723,6 +727,7 @@ export async function safeFetch(url: string, init?: RequestInit): Promise<Respon
       }
       continue;
     }
+    onFinalUrl?.(current);
     return res;
   }
   return null; // too many redirects
@@ -753,17 +758,18 @@ async function fetchBuffer(
 }
 
 function slugify(text: string): string {
-  return text
+  const slug = text
+    .normalize("NFC")
     .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-|-$/g, "")
-    .slice(0, 40);
+    .replace(/[^\p{L}\p{M}\p{N}]+/gu, "-")
+    .replace(/^-|-$/g, "");
+  return [...slug].slice(0, 40).join("");
 }
 
-/** Catalog text stripped to filename-safe characters, if its length falls strictly between the bounds. */
+/** Catalog text stripped to filename-safe characters of any script, if its length falls strictly between the bounds. */
 function textCandidate(text: string | undefined, maxLength: number): string | undefined {
   if (!text) return undefined;
-  const cleaned = text.replace(/[^a-zA-Z0-9 -]/g, "").trim();
+  const cleaned = text.replace(/[^\p{L}\p{M}\p{N} -]/gu, "").trim();
   return cleaned.length > 3 && cleaned.length < maxLength ? cleaned : undefined;
 }
 

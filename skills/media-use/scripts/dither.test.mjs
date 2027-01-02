@@ -69,6 +69,39 @@ test("processes an image into the requested ordered palette", { skip: !HAS_FFMPE
   }
 });
 
+test("a clip with a variable frame rate keeps its length", { skip: !HAS_FFMPEG }, (t) => {
+  const { dir, cleanup } = fixture();
+  t.after(cleanup);
+  for (const [name, filter] of [
+    ["dense-to-sparse", "select='lt(n,60)+not(mod(n,3))'"],
+    ["sparse-to-dense", "select='not(mod(n,30))+gte(n,90)'"],
+  ]) {
+    const input = join(dir, `${name}.mp4`);
+    const output = join(dir, `${name}-out.mp4`);
+    ffmpeg([
+      ...["-f", "lavfi", "-i", "testsrc2=size=64x48:rate=30:duration=4"],
+      ...["-vf", filter, "-fps_mode", "vfr"],
+      ...["-c:v", "libx264", "-bf", "0", "-pix_fmt", "yuv420p", input],
+    ]);
+
+    const result = run(["--input", input, "--out", output]);
+    assert.equal(result.status, 0, result.stderr || result.stdout);
+
+    const duration = execFileSync(
+      "ffprobe",
+      [
+        ...["-v", "error", "-select_streams", "v", "-show_entries", "stream=duration"],
+        ...["-of", "csv=p=0", "--", output],
+      ],
+      { encoding: "utf8" },
+    );
+    assert.ok(
+      Math.abs(Number(duration) - 4) < 0.1,
+      `${name} picture lasts ${duration.trim()} s, not 4 s`,
+    );
+  }
+});
+
 test("processes moving MP4 frames, audio, and BT.709 metadata", { skip: !HAS_FFMPEG }, (t) => {
   const { dir, cleanup } = fixture();
   t.after(cleanup);
@@ -145,6 +178,31 @@ test("processes moving MP4 frames, audio, and BT.709 metadata", { skip: !HAS_FFM
     .split(/\s+/)
     .map((value) => Number.parseFloat(value));
   assert.deepEqual(keyframes, [0, 1]);
+});
+
+test("keeps every frame of a video whose sound ends first", { skip: !HAS_FFMPEG }, (t) => {
+  const { dir, cleanup } = fixture();
+  t.after(cleanup);
+  const input = join(dir, "source.mp4");
+  const output = join(dir, "dithered.mp4");
+  ffmpeg([
+    ...["-f", "lavfi", "-i", "testsrc2=size=16x12:rate=30000/1001:duration=4"],
+    ...["-f", "lavfi", "-i", "sine=duration=2"],
+    ...["-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", input],
+  ]);
+
+  const result = run(["--input", input, "--out", output]);
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+
+  const probe = JSON.parse(
+    execFileSync(
+      "ffprobe",
+      ["-v", "error", "-of", "json", "-show_streams", "-show_format", "--", output],
+      { encoding: "utf8" },
+    ),
+  );
+  assert.equal(probe.streams.find((stream) => stream.codec_type === "video").nb_frames, "120");
+  assert.ok(Number(probe.format.duration) < 4.1, "silence must not outlive the picture");
 });
 
 test("rejects tagged PQ or HLG instead of silently producing SDR", { skip: !HAS_FFMPEG }, (t) => {
@@ -224,3 +282,32 @@ for (const [kind, source, outName, makeSource] of [
     },
   );
 }
+
+test("keeps a rotated phone video upright", { skip: !HAS_FFMPEG }, (t) => {
+  const { dir, cleanup } = fixture();
+  t.after(cleanup);
+  const stored = join(dir, "stored.mp4");
+  const input = join(dir, "phone.mp4");
+  const output = join(dir, "dithered.mp4");
+  ffmpeg([
+    ...["-f", "lavfi", "-i", "color=black:size=32x64:rate=5:duration=1"],
+    ...["-vf", "drawbox=w=iw:h=ih/2:c=white:t=fill,transpose=2"],
+    ...["-c:v", "libx264", "-pix_fmt", "yuv420p", stored],
+  ]);
+  ffmpeg(["-display_rotation:v:0", "-90", "-i", stored, "-c", "copy", input]);
+
+  const result = run(["--input", input, "--out", output, "--point-size", "1"]);
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+
+  const size = execFileSync(
+    "ffprobe",
+    ["-v", "error", "-show_entries", "stream=width,height", "-of", "csv=p=0", "--", output],
+    { encoding: "utf8" },
+  );
+  assert.equal(size.trim(), "32,64");
+  const [top, bottom] = execFileSync("ffmpeg", [
+    ...["-v", "error", "-i", output, "-frames:v", "1"],
+    ...["-vf", "scale=1:2:flags=area", "-f", "rawvideo", "-pix_fmt", "gray", "-"],
+  ]);
+  assert.ok(top > 200 && bottom < 55, `top ${top}, bottom ${bottom}`);
+});

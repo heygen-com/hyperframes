@@ -14,7 +14,8 @@ let studioBundle: string;
 beforeAll(async () => {
   browser = await launchTestChrome();
   studioBundle = await buildStudioBundle([
-    `export { captureDurationRollback, patchIframeDomTiming, removeIframeTimelineElements, syncPreviewContentDuration } from "./hooks/previewTimingPatch";`,
+    `export { applyPreviewTimingDuration, noteFrameRemovedHandles, patchIframeDomTiming, removeIframeTimelineElements } from "./hooks/previewTimingPatch";`,
+    `export { inOrder } from "./hooks/sealedTimingQueue";`,
     `export { finishTimelineTimingFallback } from "./hooks/timelineTimingSync";`,
     `export { announcePreviewPromoted } from "./player/sceneSwap";`,
     `export { retirePreviewEditingClient } from "./player/lib/previewChannel";`,
@@ -29,23 +30,32 @@ afterAll(() => closeTestChrome(browser));
 // idle, past expect.poll's 1 s default on a busy Windows runner. A wait for that post guards a hang only.
 const NEXT_CLIP_LIST = { timeout: 15_000 };
 
-function previewHtml(): string {
+function previewHtml(
+  clips = `<div id="a" class="clip" data-start="0" data-duration="4" data-track-index="1"></div>
+      <div id="b" class="clip" data-start="0" data-duration="2" data-track-index="2"></div>`,
+  duration = 4,
+): string {
   const runtime = readFileSync(require.resolve("@hyperframes/core/runtime"), "utf8");
   return `<!doctype html><html><head><meta charset="UTF-8" />
     <meta name="hyperframes-studio-preview" content="1" />
     </head><body>
-    <div id="root" data-composition-id="main" data-start="0" data-duration="4" data-width="1920" data-height="1080">
-      <div id="a" class="clip" data-start="0" data-duration="4" data-track-index="1"></div>
-      <div id="b" class="clip" data-start="0" data-duration="2" data-track-index="2"></div>
+    <div id="root" data-composition-id="main" data-start="0" data-duration="${duration}" data-width="1920" data-height="1080">
+      ${clips}
     </div>
     <script>${runtime}</script></body></html>`;
 }
 
 type Studio = {
+  previewRequest: typeof import("../player/lib/previewChannel").previewRequest;
+  noteFrameRemovedHandles: typeof import("./previewTimingPatch").noteFrameRemovedHandles;
+  inOrder: typeof import("./sealedTimingQueue").inOrder;
   usePlayerStore: { getState(): { duration: number }; setState(state: object): void };
   patchIframeDomTiming(...args: unknown[]): void;
-  syncPreviewContentDuration(iframe: HTMLIFrameElement): void;
-  captureDurationRollback(iframe: HTMLIFrameElement): () => void;
+  applyPreviewTimingDuration(
+    iframe: HTMLIFrameElement,
+    path: string,
+    changes: object[],
+  ): { rollbackDuration: () => void };
   removeIframeTimelineElements(
     iframe: HTMLIFrameElement,
     elements: unknown[],
@@ -101,9 +111,11 @@ async function timingEdit(mode: string) {
         ["data-start", "2"],
         ["data-duration", "3"],
       ]);
-      (window as unknown as { rollback: () => void }).rollback =
-        studio.captureDurationRollback(iframe);
-      studio.syncPreviewContentDuration(iframe);
+      (window as unknown as { rollback: () => void }).rollback = studio.applyPreviewTimingDuration(
+        iframe,
+        "index.html",
+        [{ element: clip, start: 2, duration: 3 }],
+      ).rollbackDuration;
     });
     const patched = { duration: 5, frame: { start: "2", length: "3", root: "5" } };
     await expect.poll(() => shown(preview)).toEqual(patched);
@@ -118,6 +130,72 @@ async function timingEdit(mode: string) {
 
 it.each(MODES)("a timing edit patches the clip and the duration in a %s preview", async (mode) => {
   await timingEdit(mode);
+});
+
+it.each(MODES)("deleting from a mounted scene keeps the active duration (%s)", async (mode) => {
+  const html = previewHtml(
+    `
+    <div id="a" class="clip" data-start="0" data-duration="10"></div>
+    <div data-composition-file="scene.html" data-start="10">
+      <div data-hf-inner-root="true" data-composition-id="scene">
+        <div id="keep" class="clip" data-start="2" data-duration="18"></div>
+        <div id="direct" class="clip" data-start="0" data-duration="5"></div>
+        <div data-composition-file="nested.html" data-start="0">
+          <div data-hf-inner-root="true" data-composition-id="nested">
+            <div id="inner" class="clip" data-start="0" data-duration="5"></div>
+            <div id="selected" class="clip" data-start="0" data-duration="5"></div>
+            <div id="removed" class="clip" data-start="0" data-duration="5"></div>
+          </div>
+        </div>
+      </div>
+    </div>`,
+    30,
+  );
+  const preview = await openPreview(browser, studioBundle, html, mode);
+  try {
+    for (const id of ["direct", "inner", "selected", "removed"]) {
+      const duration = await preview.page.evaluate(
+        async ({ id, mode }) => {
+          const studio = (window as unknown as Held).hfStudio;
+          const frame = document.querySelector("iframe")!;
+          const sourceFile = id === "direct" ? "scene.html" : "nested.html";
+          const clip = { id, domId: id, selector: "#" + id, sourceFile, kind: "element" };
+          const selected = new Map();
+          if (mode === "sealed" && (id === "selected" || id === "removed")) {
+            const found = await studio.findPreviewElementForSelection(
+              frame,
+              { id, sourceFile },
+              "index.html",
+            );
+            const node = studio.standInFor(frame, found);
+            selected.set(clip, node);
+            if (id === "removed") {
+              const handles = [studio.standInHandle(node)!];
+              await studio.previewRequest(frame, "remove-elements", { handles });
+              studio.noteFrameRemovedHandles(frame, handles);
+            }
+          }
+          studio.usePlayerStore.setState({ duration: 30 });
+          studio.removeIframeTimelineElements(frame, [clip], "index.html", selected);
+          await new Promise<void>((resolve) => studio.inOrder(frame, async () => resolve()));
+          return studio.usePlayerStore.getState().duration;
+        },
+        { id, mode },
+      );
+      const live = await preview.frame.evaluate(
+        (id) => ({
+          gone: !document.getElementById(id),
+          kept: !!document.getElementById("keep"),
+          root: document.getElementById("root")!.getAttribute("data-duration"),
+        }),
+        id,
+      );
+      expect(live, id).toMatchObject({ gone: true, kept: true });
+      expect.soft([duration, live.root], id).toEqual([30, "30"]);
+    }
+  } finally {
+    await preview.page.close();
+  }
 });
 
 async function deleteClip(mode: string) {

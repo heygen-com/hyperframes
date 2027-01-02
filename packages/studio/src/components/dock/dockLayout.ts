@@ -45,6 +45,18 @@ function sideZone(group: DockviewApi["groups"][number]): "left" | "right" | null
   return allSide && first && first !== "center" ? first : null;
 }
 
+export function showEverySide(api: DockviewApi) {
+  if (api.hasMaximizedGroup()) return;
+  for (const group of api.groups) if (!group.api.isVisible) group.api.setVisible(true);
+}
+
+export function hideRightSide(api: DockviewApi) {
+  for (const group of api.groups) {
+    const zones = group.panels.map(({ id }) => isPanelId(id) && PANEL_DEFINITIONS[id].zone);
+    if (zones.includes("right") && !zones.includes("center")) group.api.setVisible(false);
+  }
+}
+
 /** Idempotent; rewrites every group's minimum, since dockview keeps a constraint once set. */
 export function applySideMinimums(api: DockviewApi, dockWidth = window.innerWidth) {
   const minimumWidth = sideMinimumWidth(dockWidth);

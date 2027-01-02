@@ -1,10 +1,11 @@
 // Step read: what the clip says and shows, and every effect with when to use it, as the plan call's input.
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
+import { unlessFatal } from "./ask.js";
 import { BRAND_FILE, brandIn, brandOf, brandPlanText } from "./brand.js";
 import { between, readOnce, refuse, sheet } from "./clip.js";
-import { type Effect, KINDS, kindOf, NEED_SAID, pool, when, WITHOUT } from "./library.js";
+import { type Effect, KINDS, kindOf, NEED_SAID, when, WITHOUT } from "./library.js";
 import {
   inListOrder,
   librarySheets,
@@ -15,12 +16,12 @@ import {
   pickedSheets,
 } from "./pick.js";
 import { needsNumbers, saidNumbers, saysANumber } from "./numbers.js";
-import { fitsScene, peopleIn } from "./scene.js";
+import { fitsScene, peopleIn, type Scene } from "./scene.js";
 import { countFor, mostFor, MOST_CUTOUTS, needsCutout } from "./count.js";
 import { OPENING_S } from "./cutouts.js";
 import { EMPTY_SECONDS, fullPlan, planText, TAKEOVER_SHARE, AGAIN_SECONDS } from "./plan.js";
 import { faceIn, faceSaid, fingersSaid } from "./said.js";
-import { numbered, phrases } from "./words.js";
+import { numbered, phrases, type Word } from "./words.js";
 import { styleText } from "./preset.js";
 import type { Work } from "./work.js";
 
@@ -64,14 +65,51 @@ export const pickedMoments = async (work: Work): Promise<Moment[]> => {
 export const NO_SPEECH =
   "No speech was found in this clip. AutoEdits adds effects and captions to someone talking, so it needs a clip where a person speaks.";
 
-async function refuseUnspoken(work: Work): Promise<void> {
-  if (!work.preset && (await work.words()).length === 0) refuse(NO_SPEECH);
+export async function refuseUnspoken(work: Work, speech?: boolean): Promise<void> {
+  if (!work.preset && !(speech ?? (await work.words()).length > 0)) refuse(NO_SPEECH);
+}
+
+function sceneEffects(effects: Effect[], words: Word[], scene: Scene): Effect[] {
+  const figures = saysANumber(saidNumbers(words));
+  return effects.filter((e) => fitsScene(e, scene) && (figures || !needsNumbers(e)));
+}
+
+async function pickEffects(
+  work: Work,
+  people: Promise<number>,
+  pick: Pick,
+  requireEffects: boolean,
+) {
+  const words = await work.words();
+  const scene = { people: await people, shots: Number.POSITIVE_INFINITY };
+  const every = sceneEffects([...(await work.effects()).values()], words, scene);
+  await rm(work.file(PICKED_FILE), { force: true });
+  if (requireEffects && !every.length) return null;
+  const ask = pickAsk(words, every);
+  await work.write("pick-ask.json", JSON.stringify(ask));
+  return work.timed("pick", () => pick(ask, every)).catch(unlessFatal);
+}
+
+async function forPlan(
+  work: Work,
+  words: Word[],
+  scene: Scene,
+  picked: string[] | null,
+  requireEffects: boolean,
+) {
+  const available = [...(await work.effects()).values()];
+  if (work.preset && !requireEffects) return available;
+  const all = sceneEffects(available, words, scene);
+  const every = picked ? inListOrder(all.filter((e) => picked.includes(e.id))) : all;
+  if (requireEffects && !every.length) refuse("No readable effects in this library fit the clip.");
+  return every;
 }
 
 export async function readStep(
   work: Work,
   given = "",
   pick?: Pick,
+  requireEffects = false,
 ): Promise<{ ask: string; seconds: number }> {
   await refuseUnspoken(work);
   const { rest: note, brand } = await brandRead(work, given);
@@ -79,20 +117,7 @@ export async function readStep(
   const picture = work.file("clip.jpg");
   const library = work.state.library;
   const people = readOnce(["people", clip.path, clip.seconds], () => peopleIn(clip.path));
-  const picking =
-    pick && !work.preset
-      ? work.words().then(async (said) => {
-          const scene = { people: await people, shots: Number.POSITIVE_INFINITY };
-          const figures = saysANumber(saidNumbers(said));
-          const every = pool(library, clip, said.length > 0).filter(
-            (e) => fitsScene(e, scene) && (figures || !needsNumbers(e)),
-          );
-          await rm(work.file(PICKED_FILE), { force: true });
-          const ask = pickAsk(said, every);
-          await work.write("pick-ask.json", JSON.stringify(ask));
-          return work.timed("pick", () => pick(ask, every)).catch(() => null);
-        })
-      : Promise.resolve(null);
+  const picking = pick && !work.preset ? pickEffects(work, people, pick, requireEffects) : null;
   const [words, at, motion, shots, picked] = await Promise.all([
     work.words(),
     work.timed("stills", async () =>
@@ -109,8 +134,10 @@ export async function readStep(
   ]);
   const stillsLine = `${at.length} stills across the clip, five to a row (at ${at.join(", ")} s): ${picture}.`;
   const preset = work.preset;
+  const scene = { people: await people, shots: shots.length + 1 };
+  const every = await forPlan(work, words, scene, picked, requireEffects);
   if (preset) {
-    const text = styleText(preset, readFileSync(join(preset.folder, "STYLE.md"), "utf8"), {
+    const text = styleText(preset, work.presetText(preset), {
       clip,
       words,
       said: numbered(words, phrases(words)),
@@ -120,7 +147,7 @@ export async function readStep(
         "these seconds",
         "the whole clip",
       ),
-      effects: [...(await work.effects()).values()],
+      effects: every,
       when,
       stills: stillsLine,
     });
@@ -136,13 +163,7 @@ export async function readStep(
     await work.write("plan-ask.json", JSON.stringify(ask));
     return { ask: work.file("plan-ask.json"), seconds: clip.seconds };
   }
-  const scene = { people: await people, shots: shots.length + 1 };
   await work.write("scene.json", scene);
-  const figures = saysANumber(saidNumbers(words));
-  const all = pool(library, clip, words.length > 0).filter(
-    (e) => fitsScene(e, scene) && (figures || !needsNumbers(e)),
-  );
-  const every = picked ? inListOrder(all.filter((e) => picked.includes(e.id))) : all;
   const looks =
     (picked && (await pickedSheets(library, every, work.dir))) || librarySheets(library);
   const count = countFor(words, shots, clip.seconds);

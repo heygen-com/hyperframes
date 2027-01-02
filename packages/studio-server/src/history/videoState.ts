@@ -1,12 +1,12 @@
 import { createHash, randomUUID } from "node:crypto";
-import { createReadStream } from "node:fs";
 import { open, readFile, stat, unlink, type FileHandle } from "node:fs/promises";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve, relative, sep } from "node:path";
 import { replaceFileAtomicallyAsync } from "@hyperframes/core/atomic-file";
 import { terminalText } from "@hyperframes/core/terminal-text";
-import { pinProjectRecord } from "../helpers/safePath.js";
+import { pinProjectRecordOff } from "../helpers/projectDisk.js";
+import { readProjectCacheFileAsync } from "../helpers/safePath.js";
 import { listProjectFilesAsync } from "../helpers/projectSignature.js";
-import { readId } from "./historyId.js";
+import { readId, recordedHistoryDir } from "./historyId.js";
 import { takeHistoryOwnership } from "./ownerLock.js";
 import {
   planArtifactCleanup,
@@ -22,6 +22,8 @@ import {
   type SnapshotRun,
 } from "./snapshotRuns.js";
 import type { HistoryEntry, HistoryWho, HistoryTarget } from "./historyLog.js";
+import { hashFile } from "./blobStore.js";
+import { statOf, type Tracked } from "./trackedFiles.js";
 
 export interface FileVersion {
   hash: string;
@@ -87,14 +89,14 @@ export interface VideoState {
   pendingArtifactCleanup?: PendingArtifactCleanup[];
 }
 
-function statePath(dir: string): string {
-  const path = pinProjectRecord(dir, ".hyperframes/video-state.json");
+async function statePath(dir: string): Promise<string> {
+  const path = await pinProjectRecordOff(dir, ".hyperframes/video-state.json");
   if (!path) throw new Error("Video state must stay inside the project.");
   return path;
 }
 
-function backupPath(dir: string): string {
-  const path = pinProjectRecord(dir, ".hyperframes/video-state.json.bak");
+async function backupPath(dir: string): Promise<string> {
+  const path = await pinProjectRecordOff(dir, ".hyperframes/video-state.json.bak");
   if (!path) throw new Error("Video state backup must stay inside the project.");
   return path;
 }
@@ -122,7 +124,7 @@ function parseVideoState(text: string): VideoState {
 }
 
 async function readValidBackup(dir: string): Promise<VideoState | null> {
-  const path = backupPath(dir);
+  const path = await backupPath(dir);
   let text: string;
   try {
     text = await readFile(path, "utf8");
@@ -140,7 +142,7 @@ async function readValidBackup(dir: string): Promise<VideoState | null> {
 async function readState(dir: string): Promise<VideoState> {
   let text: string;
   try {
-    text = await readFile(statePath(dir), "utf8");
+    text = await readFile(await statePath(dir), "utf8");
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT")
       return (await readValidBackup(dir)) ?? emptyState();
@@ -264,22 +266,31 @@ function logRecoveryWarning(
 }
 
 async function rewriteState(dir: string, update: (state: VideoState) => void): Promise<void> {
-  const path = statePath(dir);
-  const bak = backupPath(dir);
+  const path = await statePath(dir);
+  const bak = await backupPath(dir);
   const { state, previousGoodText, damagedRaw, recovery } = await readStateForRewrite(dir, path);
   update(state);
+  const text = JSON.stringify(state, null, 2) + "\n";
+  if (previousGoodText === text) {
+    const bytes = Buffer.from(text);
+    const backup = await readProjectCacheFileAsync(dir, bak, bytes.length);
+    if (backup?.equals(bytes)) {
+      const current = await readProjectCacheFileAsync(dir, path, bytes.length);
+      if (current?.equals(bytes)) return;
+    }
+  }
   if (previousGoodText !== null) await replaceFileAtomicallyAsync(bak, previousGoodText, 0o644);
   const damagedPath = damagedRaw !== null ? `${path}.invalid-${randomUUID()}` : null;
   const keptDamaged =
     damagedPath !== null && damagedRaw !== null
       ? await writeDamagedCopy(damagedPath, damagedRaw)
       : false;
-  await replaceFileAtomicallyAsync(path, JSON.stringify(state, null, 2) + "\n", 0o644);
+  await replaceFileAtomicallyAsync(path, text, 0o644);
   logRecoveryWarning(damagedPath, keptDamaged, recovery);
 }
 
 async function updateState(dir: string, update: (state: VideoState) => void): Promise<void> {
-  const lock = pinProjectRecord(dir, ".hyperframes/video-state-lock");
+  const lock = await pinProjectRecordOff(dir, ".hyperframes/video-state-lock");
   if (!lock) throw new Error("Video state lock must stay inside the project.");
   const release = await takeHistoryOwnership(lock, STATE_WAIT_MS);
   const writeHoldingTheLock = rewriteState(dir, update).finally(release);
@@ -370,25 +381,69 @@ function dropArtifactsOfGoneRevisions(state: VideoState): void {
   }
 }
 
-async function fileHashes(dir: string): Promise<Record<string, string>> {
+async function historyRecord<T>(home: string | null, name: string, missing: T): Promise<T> {
+  if (!home) return missing;
+  try {
+    return JSON.parse(await readFile(join(home, name), "utf8")) as T;
+  } catch {
+    return missing;
+  }
+}
+
+async function filesHistoryRead(projectDir: string, historyRoot: string | undefined) {
+  const home = historyRoot
+    ? await recordedHistoryDir(projectDir, historyRoot).catch(() => null)
+    : null;
+  const read = await historyRecord<Record<string, Tracked>>(home, "stat.json", {});
+  const owed = await historyRecord<string[]>(home, "adopting.json", []);
+  return { read: new Map(Object.entries(read)), owed: new Set(owed) };
+}
+
+const READ_IN_FULL_UP_TO_BYTES = 2 * 1024 ** 2;
+
+async function fileHashes(
+  dir: string,
+  historyRoot: string | undefined,
+  left: ReadonlySet<string>,
+  leavesOwed: boolean,
+): Promise<{ files: Record<string, string>; unread: string[] }> {
   const files: Record<string, string> = {};
-  for (const { path } of (await listProjectFilesAsync(dir)).sort((a, b) =>
+  const unread: string[] = [];
+  const { read, owed } = await filesHistoryRead(dir, historyRoot);
+  for (const file of (await listProjectFilesAsync(dir)).sort((a, b) =>
     a.path.localeCompare(b.path),
   )) {
-    const hash = createHash("sha256");
-    for await (const chunk of createReadStream(join(dir, path))) hash.update(chunk);
-    files[path] = hash.digest("hex");
+    const isLarge = file.size > READ_IN_FULL_UP_TO_BYTES;
+    const known = isLarge ? hashAsRead(read.get(file.path), statOf(file)) : undefined;
+    if (left.has(file.path) || (leavesOwed && isLarge && !known && owed.has(file.path))) {
+      files[file.path] = `unread:${statOf(file)}`;
+      unread.push(file.path);
+    } else files[file.path] = known ?? (await hashFile(join(dir, file.path)));
   }
-  return files;
+  return { files, unread };
 }
+
+const hashAsRead = (known: Tracked | undefined, now: string) =>
+  known?.stat === now || known?.read === now ? known.hash : undefined;
+
+const fingerprintOf = (files: Record<string, string>) =>
+  createHash("sha256").update(JSON.stringify(files)).digest("hex");
 
 export interface ArtifactCapture {
+  replacement?: { path: string; fingerprint: string };
   revision: string | null;
   fingerprint: string;
+  unread?: readonly string[];
+  historyRoot?: string;
 }
 
-export async function beginArtifactCapture(projectDir: string): Promise<ArtifactCapture> {
-  const files = await fileHashes(projectDir);
+export async function beginArtifactCapture(
+  projectDir: string,
+  historyRoot?: string,
+  left: readonly string[] = [],
+  requestedOutput?: string,
+): Promise<ArtifactCapture> {
+  const { files, unread } = await fileHashes(projectDir, historyRoot, new Set(left), true);
   const state = await readState(projectDir);
   const matches =
     state.historyId !== null &&
@@ -398,10 +453,36 @@ export async function beginArtifactCapture(projectDir: string): Promise<Artifact
     Object.keys(files)
       .filter((path) => !path.split("/").some((part) => part.startsWith(".")))
       .every((path) => state.files[path]?.hash === files[path]);
+  const replacement = requestedOutput && replacementFingerprint(projectDir, files, requestedOutput);
   return {
+    ...(replacement && { replacement }),
     revision: matches ? state.currentRevision : null,
-    fingerprint: createHash("sha256").update(JSON.stringify(files)).digest("hex"),
+    fingerprint: fingerprintOf(files),
+    ...(unread.length && { unread }),
+    ...(historyRoot && { historyRoot }),
   };
+}
+
+function replacementFingerprint(projectDir: string, files: Record<string, string>, output: string) {
+  const path = resolve(output);
+  const name = relative(resolve(projectDir), path).split(sep).join("/");
+  const kept = Object.entries(files).filter(([key]) => key !== name && !key.startsWith(name + "/"));
+  if (kept.length === Object.keys(files).length) return undefined;
+  return { path, fingerprint: fingerprintOf(Object.fromEntries(kept)) };
+}
+
+async function inputsHeld(
+  projectDir: string,
+  capture: ArtifactCapture,
+  output?: string,
+): Promise<boolean> {
+  const left = new Set(capture.unread);
+  const { files } = await fileHashes(projectDir, capture.historyRoot, left, false);
+  const expected =
+    output && capture.replacement?.path === resolve(output)
+      ? capture.replacement.fingerprint
+      : capture.fingerprint;
+  return fingerprintOf(files) === expected;
 }
 
 export async function recordArtifact(
@@ -429,8 +510,7 @@ export async function recordArtifacts(
         .digest("hex"),
     );
   }
-  const after = await beginArtifactCapture(projectDir);
-  const unchanged = after.fingerprint === capture.fingerprint;
+  const unchanged = await inputsHeld(projectDir, capture);
   let cleanup: SnapshotRun[] = [];
   await updateState(projectDir, (state) => {
     const revision = unchanged ? knownRevision(state, capture.revision) : null;
@@ -547,14 +627,13 @@ export async function recordRenderSuccess(
     (outputFile.isFile() && outputFile.size === 0)
   )
     throw new Error("Render output is missing or empty.");
-  const after = capture ? await beginArtifactCapture(projectDir) : null;
   const record: RenderRecord = {
     id: randomUUID(),
     completedAt: Date.now(),
     output: resolve(output),
     status,
   };
-  const unchanged = Boolean(capture && after?.fingerprint === capture.fingerprint);
+  const unchanged = capture !== undefined && (await inputsHeld(projectDir, capture, output));
   await updateState(projectDir, (state) => {
     record.revision = unchanged ? knownRevision(state, capture?.revision) : null;
     state.renders = {

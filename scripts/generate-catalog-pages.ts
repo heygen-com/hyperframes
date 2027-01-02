@@ -208,6 +208,16 @@ const GENERATED_HEADINGS = new Set([
 const FOOTER_MARKER = "{/* hf:generated-footer */}";
 
 /**
+ * Bracket the hand-written sections inside the Docs slot. docs/custom.css shows
+ * what sits between them under the preview as well, so a reader sees that prose
+ * on load instead of only after opening the Docs tab. They are markup, not
+ * content: the section parser skips them, so a regeneration never carries them
+ * forward as part of a hand-written section.
+ */
+const WRITTEN_START = "<div data-written-start />";
+const WRITTEN_END = "<div data-written-end />";
+
+/**
  * Every Catalog page ends with this section — required by `docs/AGENTS.md`
  * ("Task, guide, Studio, and Catalog pages end with a `## Related topics`
  * section"). Emitted last so the page literally ends with it; listed in
@@ -275,6 +285,7 @@ export function carriedSectionsFrom(pagePath: string): CarriedContent {
       continue;
     }
     if (line.trimStart().startsWith("```")) inFence = !inFence;
+    if (!inFence && (line.trim() === WRITTEN_START || line.trim() === WRITTEN_END)) continue;
     const match = !inFence && /^## (.+)$/.exec(line);
     if (match) {
       flush();
@@ -736,7 +747,10 @@ function generateVariableUsage(manifest: RegistryItem, target: string): string[]
   const withDefaults = raw.filter((v) => v.default !== undefined);
   if (withDefaults.length === 0) return [];
 
-  const values = JSON.stringify(Object.fromEntries(withDefaults.map((v) => [v.id, v.default])));
+  // Inside single quotes a plain `'` ends the attribute and `&` starts a character reference.
+  const values = JSON.stringify(Object.fromEntries(withDefaults.map((v) => [v.id, v.default])))
+    .replace(/&/g, "&amp;")
+    .replace(/'/g, "&#39;");
   return [
     "Set them with `data-variable-values` on the element that mounts it. These are the",
     "defaults, so this behaves exactly like the preview above until you change one:",
@@ -1179,7 +1193,9 @@ export function generateItemMdx(
 
   // Sections a human added to the previously generated page, carried verbatim so
   // regenerating never silently deletes hand-written docs.
-  if (carried.sections.length > 0) lines.push(...carried.sections);
+  if (carried.sections.length > 0) {
+    lines.push(WRITTEN_START, "", ...carried.sections, WRITTEN_END, "");
+  }
 
   if (manifest.relatedSkill) {
     lines.push(`<Tip>Related skill: \`/${manifest.relatedSkill}\`</Tip>`, "");

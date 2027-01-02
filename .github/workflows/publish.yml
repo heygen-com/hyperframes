@@ -17,6 +17,9 @@ on:
       - "v*-*"
 
 env:
+  # A fetch that receives nothing for 30 s stops, and actions/checkout tries it again.
+  GIT_HTTP_LOW_SPEED_LIMIT: "1"
+  GIT_HTTP_LOW_SPEED_TIME: "30"
   # Every package a release publishes; the publish job orders uploads by their dependencies. The CLI is packed from
   # @hyperframes/cli and published as the unscoped "hyperframes" package.
   NPM_PACKAGES: >-
@@ -193,10 +196,12 @@ jobs:
     name: Lambda arm64 ffmpeg
     needs: [release-source]
     runs-on: ubuntu-24.04-arm
-    # Compiles ffmpeg natively every release, 15-20 minutes: a cached copy is one any run on main could have saved.
     timeout-minutes: 60
     permissions:
       contents: read
+      actions: read
+    outputs:
+      name: ${{ steps.media.outputs.name }}
     env:
       EXPECTED_RELEASE_SHA: ${{ needs.release-source.outputs.sha }}
     if: needs.release-source.outputs.sha != ''
@@ -204,16 +209,61 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ env.EXPECTED_RELEASE_SHA }}
-      - run: >-
+          persist-credentials: false
+      - name: Find a verified FFmpeg build
+        id: media
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          image=$(git rev-parse HEAD:packages/aws-lambda/image)
+          pin=$(git rev-parse HEAD:packages/aws-lambda/hf-media-linux-aarch64.sha256)
+          name="hf-media-linux-aarch64-$image-$pin"
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+
+          api="repos/$GITHUB_REPOSITORY/actions"
+          if ! gh api "$api/artifacts?name=$name" > "$RUNNER_TEMP/media.json"; then
+            echo "::warning::No FFmpeg artifact listing, building from source"
+            exit 0
+          fi
+          jq -r --arg name "$name" --argjson current "$GITHUB_RUN_ID" '
+            [.artifacts[] | select(.name == $name and .expired == false
+              and .workflow_run.id != $current)][:5][] | [.id, .workflow_run.id] | @tsv
+          ' "$RUNNER_TEMP/media.json" > "$RUNNER_TEMP/candidates.tsv"
+          while read -r -u 3 artifact run; do
+            [[ "$artifact" =~ ^[0-9]+$ && "$run" =~ ^[0-9]+$ ]]
+            if gh api "$api/runs/$run" | jq -e --arg repo "$GITHUB_REPOSITORY" --argjson id "$run" '
+              .id == $id and .head_repository.full_name == $repo and .event == "push"
+              and .head_branch == "main" and .path == ".github/workflows/publish.yml"
+              and .conclusion == "success"' > /dev/null; then
+              echo "artifact=$artifact" >> "$GITHUB_OUTPUT"
+              echo "run=$run" >> "$GITHUB_OUTPUT"
+              break
+            fi
+          done 3< "$RUNNER_TEMP/candidates.tsv"
+      - name: Restore FFmpeg by artifact ID
+        if: steps.media.outputs.artifact != ''
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.media.outputs.run }}
+          artifact-ids: ${{ steps.media.outputs.artifact }}
+          merge-multiple: true
+          path: out
+      - name: Build FFmpeg on a miss
+        if: steps.media.outputs.artifact == ''
+        run: >-
           docker buildx build --progress=plain --platform linux/arm64 --target artifact
           --output type=local,dest=out packages/aws-lambda/image
       # The reviewed digest of the build; a tarball from this run that differs fails here.
       - name: Check the tarball against its committed digest
         working-directory: out
         run: sha256sum hf-media-linux-aarch64.tar.gz && sha256sum --strict -c ../packages/aws-lambda/hf-media-linux-aarch64.sha256
+      - name: Recheck restored FFmpeg on ARM
+        if: steps.media.outputs.artifact != ''
+        run: bash packages/aws-lambda/image/recheck-ffmpeg.sh
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: hf-media-linux-aarch64
+          name: ${{ steps.media.outputs.name }}
           overwrite: true
           path: out/hf-media-linux-aarch64.tar.gz
           if-no-files-found: error
@@ -252,7 +302,7 @@ jobs:
         with:
           node-version: 24
       - run: bun install --frozen-lockfile
-      - run: bun run build
+      - run: bun run build:lambda-handler
       - name: Build Lambda handler zip
         id: zip
         run: |
@@ -300,7 +350,7 @@ jobs:
           path: dist/lambda-handler-build
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: hf-media-linux-aarch64
+          name: ${{ needs.lambda-arm64-ffmpeg.outputs.name }}
           path: dist/hf-media
       - name: Build Lambda video image
         id: image
@@ -489,10 +539,12 @@ jobs:
     needs: [release-source, pack]
     runs-on: ubuntu-latest
     timeout-minutes: 60
-    # Per release, not per ref: on main a later push would cancel a release run still waiting to start.
+    # Serialize writers of latest across versions. A prerelease still waits only for its own version.
+    # queue: max keeps every waiting release; by default a third one would cancel the second.
     concurrency:
-      group: publish-${{ needs.release-source.outputs.version }}
+      group: publish-${{ needs.release-source.outputs.source == 'release-pr' && 'latest' || needs.release-source.outputs.version }}
       cancel-in-progress: false
+      queue: max
     # npm's trusted publishers name this environment, so every trigger uses it. A required reviewer
     # approves each run, on top of the reviewed release PR; only repository admins may push v*-* tags.
     environment: npm-publish
@@ -708,6 +760,43 @@ jobs:
             fi
           done < publish-order.tsv
 
+      - name: Check npm latest before creating a release
+        if: steps.version.outputs.dist_tag == 'latest'
+        working-directory: ${{ runner.temp }}
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          NODE_AUTH_TOKEN: ""
+        run: |
+          # A delayed approval or retry can arrive after a newer stable release.
+          check_latest() {
+            # An empty cache prevents npm from falling back to a stale tag when revalidation fails.
+            local current="" cache try unknown=0
+            for try in 1 2 3; do
+              cache="$(mktemp -d "$RUNNER_TEMP/npm-latest.XXXXXXXX")" || return 1
+              if current="$(npm view "$1" dist-tags.latest --cache "$cache" --fetch-retries=0 --registry https://registry.npmjs.org/ \
+                2> "$cache/error.txt")"; then break; fi
+              current=""
+              if grep -q 'npm error code E404' "$cache/error.txt"; then unknown=$((unknown + 1)); fi
+              [ "$try" = 3 ] || sleep "${NPM_READ_RETRY_SECONDS:-10}"
+            done
+            # A package npm has never seen has no latest to move back. One stray 404 does not make it one.
+            if [ "$unknown" = 3 ]; then return 0; fi
+            if ! [[ "$current" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              cat "$cache/error.txt"
+              echo "::error::Cannot verify $1@latest"
+              return 1
+            fi
+            if ! printf '%s\n' "$current" "$VERSION" | LC_ALL=C sort -V -C; then
+              echo "::error::Refusing to move $1@latest from $current back to $VERSION"
+              return 1
+            fi
+          }
+
+          declare -f check_latest > "$RUNNER_TEMP/check-latest.sh"
+          while IFS=$'\t' read -r name tarball; do
+            check_latest "$name" || exit 1
+          done < publish-order.tsv
+
       - name: Create release tag
         if: needs.release-source.outputs.source == 'release-pr'
         env:
@@ -858,16 +947,34 @@ jobs:
           ASSETS="$RUNNER_TEMP/release-bundle/assets"
           for name in hyperframes-lambda-handler.zip hyperframes-lambda-handler.sha256 hyperframes-lambda-video-arm64.oci.tar hyperframes-lambda-video-arm64.sha256; do
             digest="$(sha256sum "$ASSETS/$name" | cut -d' ' -f1)"
-            gh api --paginate "repos/$REPO/releases/$RELEASE_ID/assets?per_page=100" > "$RUNNER_TEMP/assets-pages.json"
-            existing="$(jq -sc --arg name "$name" '[.[][] | select(.name == $name)]' "$RUNNER_TEMP/assets-pages.json")"
-            if [ "$(jq length <<< "$existing")" != 0 ]; then
-              jq -e --arg digest "sha256:$digest" 'length == 1 and .[0].state == "uploaded" and .[0].digest == $digest' <<< "$existing" > /dev/null
-            else
+            for attempt in 1 2 3 4; do
+              if ! gh api --paginate "repos/$REPO/releases/$RELEASE_ID/assets?per_page=100" > "$RUNNER_TEMP/assets-pages.json"; then
+                sleep "${UPLOAD_RETRY_SECONDS:-20}"
+                continue
+              fi
+              existing="$(jq -sc --arg name "$name" '[.[][] | select(.name == $name)]' "$RUNNER_TEMP/assets-pages.json")"
+              # An upload that broke off leaves a half file, which would refuse the next one.
+              for half in $(jq -r '.[] | select(.state == "starter") | .id' <<< "$existing"); do
+                gh api --method DELETE "repos/$REPO/releases/assets/$half" || echo "Half file $half of $name was not deleted."
+              done
+              existing="$(jq -c '[.[] | select(.state != "starter")]' <<< "$existing")"
+              if [ "$(jq length <<< "$existing")" != 0 ]; then
+                jq -e --arg digest "sha256:$digest" 'length == 1 and .[0].state == "uploaded" and .[0].digest == $digest' <<< "$existing" > /dev/null
+                continue 2
+              fi
+              [ "$attempt" != 4 ] || break
               # Upload by the recorded ID; a replacement release at the tag cannot receive these bytes.
-              gh api --method POST "https://uploads.github.com/repos/$REPO/releases/$RELEASE_ID/assets?name=$name" \
-                -H 'Content-Type: application/octet-stream' --input "$ASSETS/$name" > "$RUNNER_TEMP/uploaded-asset.json"
-              jq -e --arg digest "sha256:$digest" '.state == "uploaded" and .digest == $digest' "$RUNNER_TEMP/uploaded-asset.json" > /dev/null
-            fi
+              # All four files together take about a minute, so five minutes for one is a hung upload.
+              if timeout -k 10 "${UPLOAD_LIMIT:-300}" gh api --method POST "https://uploads.github.com/repos/$REPO/releases/$RELEASE_ID/assets?name=$name" \
+                -H 'Content-Type: application/octet-stream' --input "$ASSETS/$name" > "$RUNNER_TEMP/uploaded-asset.json" &&
+                jq -e --arg digest "sha256:$digest" '.state == "uploaded" and .digest == $digest' "$RUNNER_TEMP/uploaded-asset.json" > /dev/null; then
+                continue 2
+              fi
+              echo "Upload $attempt of $name did not finish."
+              sleep "${UPLOAD_RETRY_SECONDS:-20}"
+            done
+            echo "::error::$name could not be uploaded in three tries."
+            exit 1
           done
 
       - name: Verify Lambda release before npm publication
@@ -897,6 +1004,10 @@ jobs:
           DIST_TAG: ${{ steps.version.outputs.dist_tag }}
         run: |
           FAILED=0
+
+          if [ "$DIST_TAG" = latest ]; then
+            source "$RUNNER_TEMP/check-latest.sh"
+          fi
 
           # 0 when npm already has this version with these contents, 2 when it has it with others, 1 when it has none.
           on_npm() {
@@ -931,6 +1042,7 @@ jobs:
               fi
               [ "$try" != last ] || break
 
+              if [ "$DIST_TAG" = latest ]; then check_latest "$name" || return 2; fi
               echo "📦 Publishing ${name}@${VERSION} (try ${try} of 3)..."
               if npm publish "$tarball" --access public --tag "$DIST_TAG" --registry https://registry.npmjs.org/ --ignore-scripts; then
                 echo "📨 ${name}@${VERSION} sent to npm"
@@ -979,11 +1091,16 @@ jobs:
               publish_tarball "$name" "$tarball" > "$SCRATCH/${#pids[@]}.log" 2>&1 &
               pids+=("$!")
             done
-            # The next wave starts once all of this one is done, even when one of them failed.
+            # Join every sibling, but a latest refusal (2) must stop dependent uploads and resends.
+            refused=0
             for i in "${!pids[@]}"; do
-              wait "${pids[$i]}" || FAILED=1
+              status=0
+              wait "${pids[$i]}" || status=$?
+              if [ "$status" = 2 ]; then refused=1; fi
+              if [ "$status" != 0 ]; then FAILED=1; fi
               cat "$SCRATCH/$i.log"
             done
+            if [ "$refused" = 1 ]; then exit 1; fi
           done <<<"$WAVES"
 
           # npm answers a publish before it serves the version (14 min for the largest tarballs in v0.9.74), so the
@@ -1015,6 +1132,7 @@ jobs:
               while read -r name integrity; do
                 [ -n "$name" ] || continue
                 tarball="$(awk -F'\t' -v name="$name" '$1 == name {print $2}' publish-order.tsv)"
+                if [ "$DIST_TAG" = latest ]; then check_latest "$name" || exit 1; fi
                 if again="$(npm publish "$tarball" --access public --tag "$DIST_TAG" --registry https://registry.npmjs.org/ --ignore-scripts 2>&1)"; then
                   echo "::warning::npm had not kept ${name}@${VERSION}, so it was sent again"
                 elif grep -qE "^npm error .*previously (published|staged)" <<< "$again"; then

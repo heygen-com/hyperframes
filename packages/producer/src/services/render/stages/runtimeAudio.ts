@@ -1,10 +1,11 @@
+import { RENDER_FOLDERS } from "@hyperframes/engine";
 import { createHash } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Page } from "puppeteer-core";
 import type { ProducerLogger } from "../../../logger.js";
 
-export const RUNTIME_AUDIO_SUBDIR = "__hf_runtime_audio";
+export const RUNTIME_AUDIO_SUBDIR = RENDER_FOLDERS.runtimeAudio;
 const MAX_INLINE_AUDIO_BYTES = 64 * 1024 * 1024;
 const MAX_TOTAL_INLINE_AUDIO_BYTES = 128 * 1024 * 1024;
 
@@ -25,6 +26,7 @@ const MIME_EXTENSIONS: Readonly<Record<string, string>> = {
 };
 
 const BASE64_BODY = /^[A-Za-z0-9+/]*={0,2}$/;
+const ASCII_WHITESPACE = new Set([9, 10, 12, 13, 32]);
 
 interface AudioSrcTarget {
   id: string;
@@ -55,23 +57,71 @@ function sameOriginBlobPrefix(fileServerUrl: string): string | null {
   }
 }
 
-function decodeBase64Within(raw: string, maxBytes: number): Buffer | null {
-  const compact = raw.replace(/\s+/g, "");
-  if (compact.length === 0 || compact.length % 4 === 1) return null;
+function decodeBase64Within(raw: string, maxBytes: number, source: "data" | "blob"): Buffer | null {
   const maxChars = Math.ceil(maxBytes / 3) * 4;
+  const compact =
+    source === "data" && raw.includes("%")
+      ? compactEscapedBase64(raw, maxChars)
+      : raw.replace(/\s+/g, "");
+  if (!compact || compact.length % 4 === 1) return null;
   if (compact.length > maxChars || !BASE64_BODY.test(compact)) return null;
   const bytes = Buffer.from(compact, "base64");
   return bytes.byteLength > 0 && bytes.byteLength <= maxBytes ? bytes : null;
 }
 
+function hexDigit(code: number): number {
+  if (code >= 48 && code <= 57) return code - 48;
+  if (code >= 65 && code <= 70) return code - 65 + 10;
+  if (code >= 97 && code <= 102) return code - 97 + 10;
+  return -1;
+}
+
+function percentByte(payload: string, at: number): number {
+  const high = hexDigit(payload.charCodeAt(at + 1));
+  const low = hexDigit(payload.charCodeAt(at + 2));
+  return high < 0 || low < 0 ? -1 : high * 16 + low;
+}
+
+function compactEscapedBase64(raw: string, maxChars: number): string | null {
+  const compact = Buffer.alloc(Math.min(raw.length, maxChars));
+  let written = 0;
+  for (let i = 0; i < raw.length; i++) {
+    let byte = raw.charCodeAt(i);
+    if (byte === 0x25) {
+      byte = percentByte(raw, i);
+      i += 2;
+    }
+    if (ASCII_WHITESPACE.has(byte)) continue;
+    if (byte < 0 || byte > 127 || written === compact.length) return null;
+    compact[written++] = byte;
+  }
+  return compact.toString("latin1", 0, written);
+}
+
 function decodePercentWithin(payload: string, maxBytes: number): Buffer | null {
   if (payload.length > maxBytes * 3) return null;
-  try {
-    const bytes = Buffer.from(decodeURIComponent(payload), "utf8");
-    return bytes.byteLength > 0 && bytes.byteLength <= maxBytes ? bytes : null;
-  } catch {
-    return null;
+  const bytes = Buffer.alloc(Math.min(maxBytes, Buffer.byteLength(payload)));
+  let written = 0;
+  for (let i = 0; i < payload.length; ) {
+    if (written >= bytes.length) return null;
+    if (payload[i] === "%") {
+      const byte = percentByte(payload, i);
+      if (byte < 0) {
+        bytes[written++] = 0x25;
+        i++;
+        continue;
+      }
+      bytes[written++] = byte;
+      i += 3;
+      continue;
+    }
+    const next = payload.indexOf("%", i);
+    const literal = payload.slice(i, next < 0 ? payload.length : next);
+    if (Buffer.byteLength(literal) > bytes.length - written) return null;
+    written += bytes.write(literal, written);
+    i += literal.length;
   }
+  return written > 0 ? bytes.subarray(0, written) : null;
 }
 
 function parseDataHeader(header: string): { isBase64: boolean; mimeType: string } {
@@ -85,6 +135,12 @@ function parseDataHeader(header: string): { isBase64: boolean; mimeType: string 
   return { isBase64, mimeType: isMime ? first.toLowerCase() : "" };
 }
 
+export function dataAudioSource(src: string): string | null {
+  if (!/^data:/i.test(src)) return null;
+  const fragment = src.indexOf("#");
+  return fragment < 0 ? src : src.slice(0, fragment);
+}
+
 function decodeDataAudioUri(uri: string, maxBytes: number): DecodedAudio {
   const comma = uri.indexOf(",");
   if (comma < 5) return { ok: false, reason: "malformed_data_uri" };
@@ -92,7 +148,7 @@ function decodeDataAudioUri(uri: string, maxBytes: number): DecodedAudio {
   if (!payload) return { ok: false, reason: "empty" };
   const { isBase64, mimeType } = parseDataHeader(uri.slice(5, comma));
   const bytes = isBase64
-    ? decodeBase64Within(payload, maxBytes)
+    ? decodeBase64Within(payload, maxBytes, "data")
     : decodePercentWithin(payload, maxBytes);
   return bytes ? { ok: true, bytes, mimeType } : { ok: false, reason: "invalid_or_too_large" };
 }
@@ -178,7 +234,7 @@ async function materializeOneBlob(
     });
     return null;
   }
-  const bytes = decodeBase64Within(read.base64, clipLimit);
+  const bytes = decodeBase64Within(read.base64, clipLimit, "blob");
   if (!bytes) {
     log?.warn("[Probe] Blob audio payload was empty, invalid, or exceeded limit", {
       id: audio.id,
@@ -234,7 +290,7 @@ export async function materializeBlobAudioSources(input: {
 }
 
 /**
- * Decodes inline `data:` audio URIs into `compiledDir/__hf_runtime_audio/` so FFmpeg can read them.
+ * Writes inline audio for FFmpeg, preserving raw bytes such as %FF in a percent-encoded WAV.
  */
 export function materializeDataAudioSources(input: {
   audios: AudioSrcTarget[];
@@ -247,8 +303,9 @@ export function materializeDataAudioSources(input: {
   const cachedByUri = new Map<string, string>();
 
   for (const audio of input.audios) {
-    if (!/^data:/i.test(audio.src)) continue;
-    const cached = cachedByUri.get(audio.src);
+    const uri = dataAudioSource(audio.src);
+    if (uri === null) continue;
+    const cached = cachedByUri.get(uri);
     if (cached) {
       audio.src = cached;
       continue;
@@ -260,7 +317,7 @@ export function materializeDataAudioSources(input: {
       });
       continue;
     }
-    const decoded = decodeDataAudioUri(audio.src, clipLimit);
+    const decoded = decodeDataAudioUri(uri, clipLimit);
     if (!decoded.ok) {
       input.log?.warn("[Probe] Could not materialize data audio source", {
         id: audio.id,
@@ -270,7 +327,7 @@ export function materializeDataAudioSources(input: {
     }
     remaining -= decoded.bytes.byteLength;
     const relativePath = writeRuntimeAudio(input.compiledDir, decoded.bytes, decoded.mimeType);
-    cachedByUri.set(audio.src, relativePath);
+    cachedByUri.set(uri, relativePath);
     audio.src = relativePath;
   }
 }

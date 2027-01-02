@@ -1,9 +1,11 @@
+import { markTemplatePickIndices } from "./markTemplatePickIndices";
 import {
   SVG_REFERENCE_ALIASES_ATTR,
   dropAuthoredSvgReferenceAliases,
   readSvgReferenceAliases,
   type SvgReferenceAlias,
 } from "./svgSelectorAliases";
+import { createHash } from "node:crypto";
 import { readExternalScriptAttributes, type ExternalScriptAttributes } from "./externalScripts";
 import { parseImportMap, type ImportMap } from "./importMaps";
 import {
@@ -38,6 +40,7 @@ import {
   scopedModulePrelude,
   wrapScopedCompositionScript,
 } from "./compositionScoping";
+import { separateClashingKeyframes } from "./keyframeNames";
 import {
   namespaceCollidingSvgIds,
   sceneClipRoots,
@@ -46,8 +49,10 @@ import {
   type SvgIdScope,
 } from "./svgIdNamespacing";
 import {
-  checkSubCompositionUsability,
+  createSubCompositionCheck,
   resolveSubCompositionContent,
+  readAuthoredCompositionId,
+  outerCompositionRoots,
 } from "@hyperframes/parsers/sub-composition-validity";
 import {
   enumerateNestedCompositionHosts,
@@ -70,7 +75,16 @@ const isSwapSafeLibrary = (src: string) =>
   URL.canParse(src) && SWAP_SAFE_LIBRARY_URL.test(new URL(src).href);
 // GSAP's published file copied into a project, known by its license banner: it only defines globals too.
 const GSAP_BANNER_RE = /^\s*\/\*!\s*\*\s*GSAP \d+\.\d+\.\d+\s*\*\s*https:\/\/gsap\.com\b/;
-export const isLibraryCopy = (script: string) => GSAP_BANNER_RE.test(script);
+// The map pages embed these releases. An edit restores normal scene scoping.
+const MAP_LIBRARY_HASHES = new Set([
+  "f2094bbf6141b359722c4fe454eb6c4b0f0e42cc10cc7af921fc158fceb86539", // d3 7.9.0
+  "25cd02ae486cc5063e0215a4e4cfb15de83700c87ac48bac4d57dc6aaf3ebb89", // topojson-client 3.1.0
+]);
+const isMapLibrary = (script: string) =>
+  script.startsWith("// https://") &&
+  MAP_LIBRARY_HASHES.has(createHash("sha256").update(script).digest("hex"));
+export const isLibraryCopy = (script: string) =>
+  GSAP_BANNER_RE.test(script) || isMapLibrary(script);
 
 // Waits on the page's fonts, ready or loading named faces: each settles once, leaving nothing behind.
 const STRING_ARG = String.raw`(?:"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*')`;
@@ -245,11 +259,7 @@ export interface InlineSubCompositionsOptions {
     { authoredCompositionId: string | null; runtimeCompositionId: string | null }
   >;
 
-  /**
-   * When true, rewrite `url(...)` references in inline `style` attributes
-   * on sub-composition elements. The bundler enables this; the producer
-   * can skip it.
-   */
+  /** Rewrite inline style URLs on the mounted scene and its descendants. */
   rewriteInlineStyles?: boolean;
 
   /**
@@ -307,7 +317,7 @@ export interface InlineSubCompositionsOptions {
   /**
    * Log a warning when a composition file cannot be resolved. `reason` is a
    * short, human-readable explanation (e.g. "the file is empty (0 bytes or
-   * whitespace-only)") from `checkSubCompositionUsability` — present for
+   * whitespace-only)") from `createSubCompositionCheck` — present for
    * every skip except when `resolveHtml` returns `null` (file not found,
    * which callers detect themselves before calling `resolveHtml`).
    * Defaults to `console.warn`.
@@ -446,6 +456,7 @@ export function inlineSubCompositions(
   const styles: CompositionStyle[] = [];
   const styleScenes: string[] = [];
   const scripts: string[] = [];
+  const mapLibraries = new Set<string>();
   const externalScriptSrcs: string[] = [];
   const scriptItems: InlineSubCompositionsResult["scriptItems"] = [];
   let usedSharedScopedRuntime = false;
@@ -453,7 +464,9 @@ export function inlineSubCompositions(
   const moduleScripts: string[] = [];
   const externalLinks: ExternalLink[] = [];
   const variablesByComp: Record<string, Record<string, unknown>> = {};
-  const svgIdScopes: Array<SvgIdScope & { src: string; styleStart: number; styleEnd: number }> = [];
+  const svgIdScopes: Array<
+    SvgIdScope & { src: string; sheets: string[]; styleStart: number; styleEnd: number }
+  > = [];
   // A file mounted many times reads the same; only its scope, ids and variables differ per mount.
   // Each file is parsed once and only read; a mount edits its own copy.
   const parsed = new Map<string, Document>();
@@ -475,7 +488,7 @@ export function inlineSubCompositions(
     const copy = parseOnce(html).cloneNode(true);
     return isDocument(copy) ? copy : parseHtml(html);
   };
-  const usability = new Map<string, ReturnType<typeof checkSubCompositionUsability>>();
+  const usability = new Map<string, ReturnType<typeof createSubCompositionCheck>>();
   const sheetsWithAssetUrls = new Map<string, string>();
   const scopeCssToComposition = createCompositionCssScoper();
 
@@ -492,32 +505,6 @@ export function inlineSubCompositions(
     if (!src) continue;
 
     const compHtml = resolveHtml(src);
-    // Shared with lint + render pre-flight (@hyperframes/parsers'
-    // subCompositionValidity.ts) so all three callers agree on what counts
-    // as a usable sub-composition file. This path stays intentionally
-    // tolerant (skip, don't throw) — preview and studio must keep bundling
-    // around a scene that's still being authored. Lint and the render
-    // pre-flight check use the same helper to fail loudly instead.
-    let validity = compHtml == null ? undefined : usability.get(compHtml);
-    if (!validity) {
-      validity = checkSubCompositionUsability(compHtml, parseOnce);
-      if (compHtml != null) usability.set(compHtml, validity);
-    }
-    if (!validity.ok) {
-      onMissingComposition?.(src, validity.detail);
-      continue;
-    }
-    if (compHtml == null) {
-      // Unreachable in practice — checkSubCompositionUsability's "empty"
-      // reason already covers null/undefined — but this lets TypeScript
-      // narrow compHtml to `string` below without an `as T` assertion.
-      onMissingComposition?.(src);
-      continue;
-    }
-
-    chargeElements?.(src, elementCount(compHtml));
-    const compDoc = parseCopy(compHtml);
-
     // Determine composition IDs
     let compId: string | null;
     let runtimeCompId: string;
@@ -526,11 +513,33 @@ export function inlineSubCompositions(
       compId = identity.authoredCompositionId || null;
       runtimeCompId = identity.runtimeCompositionId || compId || "";
     } else {
-      compId = hostEl.getAttribute("data-composition-id") || null;
-      runtimeCompId = compId || "";
+      compId = readAuthoredCompositionId((name) => hostEl.getAttribute(name));
+      runtimeCompId = hostEl.getAttribute("data-composition-id")?.trim() || compId || "";
     }
 
-    const { contentHtml, hasTemplate } = resolveSubCompositionContent(compHtml, compDoc);
+    let check = compHtml == null ? undefined : usability.get(compHtml);
+    if (!check) {
+      check = createSubCompositionCheck(compHtml, parseOnce);
+      if (compHtml != null) usability.set(compHtml, check);
+    }
+    const validity = check(compId);
+    if (!validity.ok) {
+      onMissingComposition?.(src, validity.detail);
+      continue;
+    }
+    if (compHtml == null) {
+      // Unreachable in practice — createSubCompositionCheck's "empty"
+      // reason already covers null/undefined — but this lets TypeScript
+      // narrow compHtml to `string` below without an `as T` assertion.
+      onMissingComposition?.(src);
+      continue;
+    }
+
+    chargeElements?.(src, elementCount(compHtml));
+    const compDoc = parseCopy(compHtml);
+    if (tagScenes) markTemplatePickIndices(compDoc);
+
+    const { contentHtml, hasTemplate } = resolveSubCompositionContent(compHtml, compDoc, compId);
     if (!contentHtml.trim()) {
       onMissingComposition?.(src);
       continue;
@@ -548,6 +557,7 @@ export function inlineSubCompositions(
     // path in runtime/compositionLoader.ts decides them the same way.
     const plan = planCompositionAssembly<Element>({
       contentNode: contentDoc,
+      templateRoots: hasTemplate ? outerCompositionRoots(contentDoc) : undefined,
       head: compDoc.head,
       documentElement: compDoc.documentElement,
       hasTemplate,
@@ -615,16 +625,19 @@ export function inlineSubCompositions(
     const resolveSubAssetPath = (raw: string | null): string =>
       rewriteAssetPath(filePath, (raw || "").trim(), assetExists, chargeRebase);
 
-    // Scope one sub-composition <style> body. scopeRootSelectors keeps the
-    // sub-comp's html/body/:root rules from clobbering the host document (they
-    // are remapped to the composition box); see compositionScoping.
-    const scopeSubStyle = (raw: string): string => {
+    const rebaseSubStyle = (raw: string): string => {
       const sheetKey = JSON.stringify([src, raw]);
       let css = sheetsWithAssetUrls.get(sheetKey);
       if (css === undefined) {
         css = rewriteCssAssetUrls(raw, filePath, assetExists, chargeRebase);
         sheetsWithAssetUrls.set(sheetKey, css);
       }
+      return css;
+    };
+    // Scope one sub-composition <style> body. scopeRootSelectors keeps the
+    // sub-comp's html/body/:root rules from clobbering the host document (they
+    // are remapped to the composition box); see compositionScoping.
+    const scopeSubStyle = (css: string): string => {
       if (!scopeCompId) {
         chargeEmitted?.(src, css.length);
         return css;
@@ -659,9 +672,12 @@ export function inlineSubCompositions(
     // carries its backgrounds, positioning and fonts, and a <head> library tag
     // (GSAP from a CDN) has to run before the content scripts calling into it.
     const styleStart = styles.length;
+    const sheets: string[] = [];
     for (const styleEl of plan.styleSources) {
       if (cssStyleMergeKey(styleEl) === undefined) continue;
-      styles.push(compositionStyle(styleEl, scopeSubStyle(styleEl.textContent || "")));
+      const sheet = rebaseSubStyle(styleEl.textContent || "");
+      sheets.push(sheet);
+      styles.push(compositionStyle(styleEl, scopeSubStyle(sheet)));
       if (scene) styleScenes.push(scene);
       styleEl.remove();
     }
@@ -671,18 +687,30 @@ export function inlineSubCompositions(
     for (const scriptEl of plan.scriptSources) {
       const externalSrc = resolveSubAssetPath(scriptEl.getAttribute("src"));
       const type = (scriptEl.getAttribute("type") || "").trim().toLowerCase();
+      // D3 captures the document on load. Shared maps need the page document.
+      const code = scriptEl.textContent || "";
+      if (!externalSrc && !type && isMapLibrary(code)) {
+        if (!mapLibraries.has(code)) {
+          chargeEmitted?.(src, code.length);
+          mapLibraries.add(code);
+          scripts.push(code);
+          scriptItems.push({ kind: "inline", content: code });
+        }
+        scriptEl.remove();
+        continue;
+      }
       // A swap never re-runs external or module scripts: only a known library that just defines globals is safe.
       refuseSwap(() =>
         type === "importmap" || type === "module"
           ? "it runs a module script or import map"
           : !externalSrc
-            ? sceneScriptSwapRefusal(scriptEl.textContent || "")
+            ? sceneScriptSwapRefusal(code)
             : isSwapSafeLibrary(externalSrc)
               ? null
               : projectScriptRefusal(readProjectScript?.(externalSrc) ?? null),
       );
       if (type === "importmap") {
-        const map = parseImportMap(scriptEl.textContent || "", (url) => {
+        const map = parseImportMap(code, (url) => {
           // The rebase drops a leading "./" and a trailing "/"; an import map address needs both.
           const authored = url.trim();
           const rebased = resolveSubAssetPath(authored);
@@ -700,11 +728,11 @@ export function inlineSubCompositions(
       } else if (type === "module" && !externalSrc) {
         if (scriptCompositionId && useSharedScopedRuntime) usedSharedScopedRuntime = true;
         const prelude = scriptCompositionId
-          ? scopedModulePrelude(runtimeCompId || scopeCompId || scriptCompositionId, src, {
+          ? scopedModulePrelude(runtimeCompId || scopeCompId || scriptCompositionId, filePath, {
               sharedRuntime: useSharedScopedRuntime,
             })
           : "";
-        const moduleScript = `${prelude}${AUTHORED_SOURCE_BEGIN}\n${scriptEl.textContent || ""}\n${AUTHORED_SOURCE_END}`;
+        const moduleScript = `${prelude}${AUTHORED_SOURCE_BEGIN}\n${code}\n${AUTHORED_SOURCE_END}`;
         chargeEmitted?.(src, moduleScript.length);
         moduleScripts.push(moduleScript);
       } else if (externalSrc) {
@@ -721,16 +749,16 @@ export function inlineSubCompositions(
         if (scriptCompositionId && useSharedScopedRuntime) usedSharedScopedRuntime = true;
         const wrappedScript = scriptCompositionId
           ? wrapScopedCompositionScript(
-              scriptEl.textContent || "",
+              code,
               scriptCompositionId,
               scriptErrorLabel,
               runtimeScope || undefined,
               runtimeCompId || scopeCompId || scriptCompositionId,
               authoredRootId,
-              src,
+              filePath,
               { sharedRuntime: useSharedScopedRuntime },
             )
-          : wrapInlineScriptWithErrorBoundary(scriptEl.textContent || "", scriptErrorLabel);
+          : wrapInlineScriptWithErrorBoundary(code, scriptErrorLabel);
         chargeEmitted?.(src, wrappedScript.length);
         scripts.push(wrappedScript);
         scriptItems.push({ kind: "inline", content: wrappedScript, ...(scene ? { scene } : {}) });
@@ -756,7 +784,7 @@ export function inlineSubCompositions(
 
     if (rewriteInlineStyles) {
       const styledEls = innerRoot
-        ? innerRoot.querySelectorAll("[style]")
+        ? [innerRoot, ...innerRoot.querySelectorAll("[style]")]
         : contentDoc.querySelectorAll("[style]");
       rewriteInlineStyleAssetUrls(
         styledEls,
@@ -789,7 +817,7 @@ export function inlineSubCompositions(
 
     // Inject content into the host element
     if (innerRoot) {
-      innerRoot.setAttribute("data-composition-file", src);
+      innerRoot.setAttribute("data-composition-file", filePath);
       for (const child of extractedCompositionAssets(innerRoot)) child.remove();
       if (flattenInnerRoot) {
         const prepared = flattenInnerRoot(innerRoot);
@@ -815,16 +843,13 @@ export function inlineSubCompositions(
       }
     } else {
       for (const child of extractedCompositionAssets(contentDoc)) child.remove();
-      // linkedom fragment parsing: when content is `<div data-composition-id="X">...</div>`,
-      // the div becomes documentElement and body is empty. Fall back to documentElement.outerHTML
-      // to preserve the composition wrapper.
-      const bodyHtml = contentDoc.body?.innerHTML || "";
-      hostEl.innerHTML = bodyHtml || contentDoc.documentElement?.outerHTML || "";
+      // A linkedom fragment can have several siblings and no authored body.
+      hostEl.innerHTML = contentDoc.querySelector("body")?.innerHTML ?? contentDoc.toString();
     }
     for (const el of plan.inertScriptsOutsideRoot)
       hostEl.insertAdjacentHTML("beforeend", el.outerHTML);
 
-    hostEl.setAttribute("data-composition-file", src);
+    hostEl.setAttribute("data-composition-file", filePath);
     hostEl.removeAttribute(COMPOSITION_SRC_ATTR);
 
     const nestedAncestry = [...ancestry, src];
@@ -846,10 +871,21 @@ export function inlineSubCompositions(
       root: hostEl,
       namespace: runtimeCompId || scopeCompId,
       exclude: nested.hosts.map((nestedHost) => nestedHost.host),
+      sheets,
       styleStart,
       styleEnd,
     });
   }
+
+  separateClashingKeyframes(svgIdScopes.map(({ sheets }) => sheets)).forEach((rewrite, index) => {
+    if (!rewrite) return;
+    const { src, styleStart, styleEnd } = svgIdScopes[index]!;
+    for (const style of styles.slice(styleStart, styleEnd)) {
+      const css = rewrite(style.css);
+      chargeEmitted?.(src, css.length - style.css.length);
+      style.css = css;
+    }
+  });
 
   // SVG ids (`<clipPath id="clip">`, `<symbol id="shape">`, `<filter
   // id="fx">`, …) are namespaced only once EVERY instance is in the document:

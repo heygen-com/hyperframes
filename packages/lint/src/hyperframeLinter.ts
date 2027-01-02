@@ -26,6 +26,7 @@ import { rootPathRules } from "./rules/rootPaths";
 import { sandboxedReadRules } from "./rules/sandboxedReads";
 import { layerRules } from "./rules/layers";
 import { joinedScriptRules } from "./rules/joinedScripts";
+import { seekTimerWaitRules } from "./rules/seekTimerWaits";
 
 // Rules are grouped by source module so a timing can be attributed to
 // something a human can act on. Individual rules stay anonymous: an
@@ -59,6 +60,7 @@ const RULE_GROUPS: ReadonlyArray<{
   { group: "sandboxedReads", rules: sandboxedReadRules },
   { group: "layers", rules: layerRules },
   { group: "joinedScripts", rules: joinedScriptRules },
+  { group: "seekTimerWaits", rules: seekTimerWaitRules },
 ];
 
 /**

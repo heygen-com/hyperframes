@@ -147,6 +147,7 @@
                 "group": "Help and updates",
                 "pages": [
                   "help",
+                  "privacy",
                   "thirty-days",
                   "product-updates",
                   "weekly-updates",
@@ -1107,12 +1108,16 @@
       {
         "type": "github",
         "href": "https://github.com/heygen-com/hyperframes"
+      },
+      {
+        "label": "Try it free",
+        "href": "https://hyperframes.studio/agent?src=docs-navbar"
       }
     ],
     "primary": {
       "type": "button",
-      "label": "Try it free",
-      "href": "https://hyperframes.studio/agent?src=docs-navbar"
+      "label": "Download",
+      "href": "https://hyperframes.studio/download?src=docs-navbar-download"
     }
   },
   "redirects": [
@@ -1563,6 +1568,21 @@
     {
       "source": "/docs/skills/pr-to-video",
       "destination": "/guides/pr-to-video",
+      "permanent": true
+    },
+    {
+      "source": "/docs",
+      "destination": "/introduction",
+      "permanent": true
+    },
+    {
+      "source": "/docs/:slug*",
+      "destination": "/:slug*",
+      "permanent": true
+    },
+    {
+      "source": "/guides/telemetry",
+      "destination": "/privacy",
       "permanent": true
     },
     {

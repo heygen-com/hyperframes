@@ -46,7 +46,9 @@ A release queued behind other PRs fails its notes check when they land first: it
 
 The publish workflow checks out the exact PR merge SHA, verifies it before publishing, creates the stable tag at that commit, publishes npm packages, and creates the GitHub release. Its Publish job waits in the `npm-publish` environment until one of the environment's required reviewers approves it, on top of the reviewed release PR.
 
-Within five minutes of the merge, check that the approval is there to give: `gh api repos/heygen-com/hyperframes/actions/runs/<run id>/pending_deployments` lists `npm-publish`. GitHub can show the job as waiting while that list is empty, and then nothing can approve it. If so, cancel the run, re-run only the Publish job (`gh api -X POST repos/heygen-com/hyperframes/actions/jobs/<Publish job id>/rerun`), and approve its fresh request. GitHub refuses the run-level and failed-jobs reruns after a cancel. The job rerun reuses the bundle the run's pack job built.
+Stable publishes run one at a time, and later ones wait their turn. If another stable Publish job is active, wait for it to finish before diagnosing a missing approval request. A job still waiting for its approval holds the later ones back, so approve it, or cancel its run if that release is abandoned. The workflow checks each package’s current `latest` version before tagging and again before each upload. It stops when npm reports a newer version, so an older patch release cannot publish this way. That also stops a rerun of an older release whose packages are all on npm: attach what its GitHub release still lacks by hand. It also stops when npm does not answer three times. A package npm has never seen passes.
+
+Once the Publish job is waiting for approval, check that the request exists. `gh api repos/heygen-com/hyperframes/actions/runs/<run id>/pending_deployments` lists `npm-publish`. GitHub can show the job as waiting while that list is empty, and then nothing can approve it. If so, cancel the run, re-run only the Publish job (`gh api -X POST repos/heygen-com/hyperframes/actions/jobs/<Publish job id>/rerun`), and approve its fresh request. GitHub refuses the run-level and failed-jobs reruns after a cancel. The job rerun reuses the bundle the run's pack job built.
 
 If that workflow needs recovery, rerun its original merged-PR event. Stable tag pushes and manual dispatches do not publish, so recovery cannot select a different commit.
 
@@ -91,3 +93,24 @@ The publish workflow validates release channel boundaries before publishing:
 - The Lambda handler zip and arm64 video image are built by the run, and `@hyperframes/aws-lambda` pins those builds. Re-running the failed jobs reuses the bundle that run's pack job built, by its exact artifact ID. Re-running all jobs cannot: pack builds again and its upload fails on the existing bundle, so a release that already published some packages is recovered by re-running the failed jobs, or by hand. If the version is already on npm, its verified package must pin those same bytes before any release mutation. A separate immutable run receipt binds the release ID and asset digests; foreign releases and mismatched assets fail instead of being adopted or overwritten. See [publish recovery](/contributing/changelog-process) for retention and recovery limits.
 
 This prevents an alpha-only feature from being included in a stable hotfix by accident.
+
+## Compare the archives from a stable release
+
+Download `release-tarballs.zip` from the final release PR’s CI run and
+`release-bundle.zip` from the corresponding merged Publish run. Check the run
+identities, base, Git tree and lockfile first. Keep both ZIPs intact. From the
+matching release checkout, run this local report with the exact version.
+
+```bash
+python3 -I scripts/compare_release_archives.py 0.10.81 release-tarballs.zip release-bundle.zip
+```
+
+The report pairs the PR’s `@hyperframes/cli` with the published `hyperframes`.
+It compares SHA-512 over the original tarballs and lists file additions,
+removals and changes in content or mode. `archive_only` means that file paths,
+modes and contents match but the archive bytes differ. Differences are reported
+with exit code zero. Invalid or incomplete inputs fail. The expected packages
+come from the checkout’s size budgets. A match alone cannot establish who
+built the files or authorize their use in a release.
+
+Run the report tests with `python3 -I scripts/test_compare_release_archives.py`.

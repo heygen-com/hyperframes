@@ -5,7 +5,7 @@
  * The carve is an analysis: it listens to a voice track, finds the bands it
  * occupies, and writes a chain of dips into the music bed plus a level match. In
  * Studio a panel runs it. This is the same analysis for an agent that has no
- * panel to click — identical functions from `@hyperframes/core`, identical
+ * panel to click — identical functions from Studio and its core, identical
  * output, so a composition carved here and one carved in Studio are the same
  * three attributes.
  *
@@ -49,6 +49,7 @@ import {
 import { isPlainProjectPath, projectPath } from "./lib/project-path.mjs";
 import { assertLiteralMediaPath } from "../../scripts/lib/literal-media-input.mjs";
 import { replaceFileWith } from "../../scripts/lib/link-safe-write.mjs";
+import { fileId } from "../../scripts/lib/received-env.mjs";
 import { readRegularFile } from "../../scripts/lib/recipe-store.mjs";
 import { terminalLines, terminalText as shown } from "../../scripts/lib/terminal-text.mjs";
 
@@ -220,6 +221,35 @@ export function mediaSource(compDir, src) {
   return path;
 }
 
+/** What a clip plays of its file: from its in-point, for its duration, at its speed. */
+const playedAudio = (path, tag) =>
+  carveApi.clipAudioOnItsClock(
+    decode(path),
+    SAMPLE_RATE,
+    carveApi.readClipClock((name) => unescapeAttr(attrOf(tag, name) ?? "")),
+  );
+
+/** A looping clip repeats for its data-duration, or as far as the other clips reach when it has none. */
+function withLoops(clips) {
+  const authoredSeconds = ({ tag }) =>
+    attrOf(tag, "loop") === null ? 0 : Number(attrOf(tag, "data-duration")) || 0;
+  const reach = Math.max(
+    ...clips.map(
+      (clip) => clip.offsetSeconds + (authoredSeconds(clip) || clip.samples.length / SAMPLE_RATE),
+    ),
+  );
+  return clips.map((clip) => {
+    const { tag, samples, offsetSeconds } = clip;
+    if (attrOf(tag, "loop") === null || samples.length === 0) return clip;
+    const seconds = authoredSeconds(clip) || reach - offsetSeconds;
+    const length = Math.max(samples.length, Math.ceil(seconds * SAMPLE_RATE));
+    return {
+      ...clip,
+      samples: Float32Array.from({ length }, (_, i) => samples[i % samples.length]),
+    };
+  });
+}
+
 /** Mono float PCM for one media file, via ffmpeg reading that file alone. */
 function decode(path) {
   const format = probeFormat(path);
@@ -258,7 +288,47 @@ function decode(path) {
   return new Float32Array(raw.buffer, raw.byteOffset, raw.length / 4);
 }
 
-const attrOf = (tag, name) => tag.match(new RegExp(`\\s${name}="([^"]*)"`, "i"))?.[1] ?? null;
+const TAG_ATTR = /\s*([^\s=/>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/y;
+
+function tagAttrs(tag) {
+  const open = /^<[a-z]+/i.exec(tag);
+  if (!open) return [];
+  const head = tag.slice(0, tag.endsWith("/>") ? tag.length - 2 : tag.length - 1);
+  const attrs = [];
+  let i = open[0].length;
+  while (i < head.length) {
+    TAG_ATTR.lastIndex = i;
+    const match = TAG_ATTR.exec(head);
+    if (!match) break;
+    attrs.push({
+      name: match[1].toLowerCase(),
+      value: match[2] ?? match[3] ?? match[4] ?? "",
+      start: match.index,
+      end: TAG_ATTR.lastIndex,
+    });
+    i = TAG_ATTR.lastIndex;
+  }
+  return attrs;
+}
+
+const attrOf = (tag, name) => {
+  const lower = name.toLowerCase();
+  return tagAttrs(tag).find((attr) => attr.name === lower)?.value ?? null;
+};
+
+function stripAttrs(tag, names) {
+  let out = tag;
+  for (const attr of tagAttrs(tag).reverse()) {
+    if (!names.has(attr.name)) continue;
+    const needsSpace =
+      attr.start > 0 &&
+      !/\s/.test(out[attr.start - 1]) &&
+      attr.end < out.length &&
+      !/[\s/>]/.test(out[attr.end]);
+    out = out.slice(0, attr.start) + (needsSpace ? " " : "") + out.slice(attr.end);
+  }
+  return out;
+}
 
 const unescapeAttr = (value) =>
   value
@@ -268,14 +338,94 @@ const unescapeAttr = (value) =>
 
 const escapeAttr = (value) => value.replace(/&/g, "&amp;").replace(/"/g, "&quot;");
 
-/** Every media element with a src, as {id, tag, kind}. */
+const RAW_TEXT_TAGS = new Set([
+  "script",
+  "style",
+  "textarea",
+  "title",
+  "iframe",
+  "xmp",
+  "noembed",
+  "noframes",
+  "noscript",
+]);
+const FOREIGN_ROOT_TAGS = new Set(["svg", "math"]);
+const OPEN_TAG = /<([a-z][a-z0-9-]*)(?=[\s/>])/iy;
+const CLOSE_TAG = /<\/([a-z][a-z0-9-]*)(?=[\s>])/iy;
+
+function scanTagEnd(html, start) {
+  let quote = null;
+  for (let i = start; i < html.length; i++) {
+    const ch = html[i];
+    if (quote) {
+      if (ch === quote) quote = null;
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === ">") {
+      return i + 1;
+    }
+  }
+  return -1;
+}
+
+/** Every media element with a src, as {id, tag, kind, start, end}, skipping comments and raw text elements. */
 function mediaElements(html) {
   const found = [];
-  for (const match of html.matchAll(/<(audio|video)\b[^>]*>/gi)) {
-    const tag = match[0];
-    // `\sid=` and not `id=`: `data-hf-id` would match first.
-    const id = tag.match(/\sid="([^"]+)"/)?.[1];
-    if (id && attrOf(tag, "src")) found.push({ id, tag, kind: match[1].toLowerCase() });
+  let foreignDepth = 0;
+  let i = 0;
+  while (i < html.length) {
+    const lt = html.indexOf("<", i);
+    if (lt < 0) break;
+    if (html.startsWith("<!--", lt)) {
+      const close = html.indexOf("-->", lt + 4);
+      i = close < 0 ? html.length : close + 3;
+      continue;
+    }
+    CLOSE_TAG.lastIndex = lt;
+    const close = CLOSE_TAG.exec(html);
+    if (close) {
+      if (FOREIGN_ROOT_TAGS.has(close[1].toLowerCase()) && foreignDepth > 0) foreignDepth -= 1;
+      const closeEnd = html.indexOf(">", CLOSE_TAG.lastIndex);
+      i = closeEnd < 0 ? html.length : closeEnd + 1;
+      continue;
+    }
+    OPEN_TAG.lastIndex = lt;
+    const open = OPEN_TAG.exec(html);
+    if (!open) {
+      i = lt + 1;
+      continue;
+    }
+    const name = open[1].toLowerCase();
+    const end = scanTagEnd(html, OPEN_TAG.lastIndex);
+    if (end < 0) break;
+    const selfClosing = html
+      .slice(lt, end - 1)
+      .trimEnd()
+      .endsWith("/");
+    if (FOREIGN_ROOT_TAGS.has(name)) {
+      if (!selfClosing) foreignDepth += 1;
+      i = end;
+      continue;
+    }
+    if (RAW_TEXT_TAGS.has(name)) {
+      if (foreignDepth > 0 && selfClosing) {
+        i = end;
+        continue;
+      }
+      const closeRe = new RegExp(`</${name}(?:[\\s/>]|$)`, "gi");
+      closeRe.lastIndex = end;
+      const closeMatch = closeRe.exec(html);
+      if (!closeMatch) break;
+      const closeEnd = html.indexOf(">", closeMatch.index + closeMatch[0].length - 1);
+      i = closeEnd < 0 ? html.length : closeEnd + 1;
+      continue;
+    }
+    if (name === "audio" || name === "video") {
+      const tag = html.slice(lt, end);
+      const id = attrOf(tag, "id");
+      if (id && attrOf(tag, "src")) found.push({ id, tag, kind: name, start: lt, end });
+    }
+    i = end;
   }
   return found;
 }
@@ -399,22 +549,43 @@ export function readComposition(compPath, from = process.cwd()) {
  * is refused as before. Until it has those permissions the new file is readable by its owner only.
  * `written(temp)` runs once the text is in the new file, before it gets its permissions and its name.
  */
-export function saveComposition(compPath, html, written = () => {}) {
-  const old = lstatSync(compPath, { throwIfNoEntry: false });
+export function saveComposition(compPath, html, written = () => {}, original) {
+  const old = lstatSync(compPath, { bigint: true, throwIfNoEntry: false });
   if (old?.isFile()) accessSync(compPath, constants.W_OK);
-  const mode = old?.isFile() ? old.mode & 0o777 : 0o666 & ~process.umask();
-  replaceFileWith(compPath, (temp) => {
-    // The helper's temp is empty and has default permissions: ours is made again, owner-only, and filled by the handle that made it.
-    rmSync(temp);
-    const file = openSync(temp, "wx", 0o600);
-    try {
-      writeFileSync(file, html);
-      written(temp);
-      fchmodSync(file, mode);
-    } finally {
-      closeSync(file);
-    }
-  });
+  const mode = old?.isFile() ? Number(old.mode & 0o777n) : 0o666 & ~process.umask();
+  const check = () => {
+    if (original === undefined) return;
+    const current = readComposition(compPath);
+    // A save by rename during the read leaves the old handle readable.
+    const after = lstatSync(compPath, { bigint: true });
+    if (
+      current !== original ||
+      !old?.isFile() ||
+      old.mode !== after.mode ||
+      fileId(old) !== fileId(after) ||
+      old.birthtimeNs !== after.birthtimeNs ||
+      old.size !== after.size ||
+      old.ctimeNs !== after.ctimeNs ||
+      old.mtimeNs !== after.mtimeNs
+    )
+      throw new Error("file changed");
+  };
+  replaceFileWith(
+    compPath,
+    (temp) => {
+      // Recreate the empty placeholder so only its owner can read the unfinished page.
+      rmSync(temp);
+      const file = openSync(temp, "wx", 0o600);
+      try {
+        writeFileSync(file, html);
+        written(temp);
+        fchmodSync(file, mode);
+      } finally {
+        closeSync(file);
+      }
+    },
+    check,
+  );
 }
 
 /** The bed's existing effect chain; a malformed one stops the carve with nothing written. */
@@ -482,31 +653,42 @@ async function main() {
   const profile = carveApi.carveProfile(args.strength);
   // Every source is checked before any is decoded, so a refused name stops the carve with no ffmpeg run.
   let voicePaths;
-  let bedPath = null;
+  let bedPath;
   try {
     voicePaths = voices.map((v) => mediaSource(compDir, unescapeAttr(attrOf(v.tag, "src"))));
-    if (profile.duckDb > 0) bedPath = mediaSource(compDir, unescapeAttr(bedSrc));
+    bedPath = mediaSource(compDir, unescapeAttr(bedSrc));
   } catch (error) {
     fail(error.message);
   }
-  // Every voice summed onto the BED's clock before anything is measured. One
-  // question — where and when is speech masking this bed — with one answer, even
-  // when the answer comes from several people at different times.
-  const voice = carveApi.mixCarveSources(
-    voices.map((v, i) => ({
-      samples: decode(voicePaths[i]),
-      offsetSeconds: startOf(v.tag) - startOf(bedTag),
+  // The bed as it plays: its length bounds the speech worth carving, and the duck
+  // compares against it ("how far over the speech is this bed" needs both).
+  const bedStart = startOf(bedTag);
+  const [{ samples: bed }, ...playedVoices] = withLoops([
+    { tag: bedTag, samples: playedAudio(bedPath, bedTag), offsetSeconds: 0 },
+    ...voices.map(({ tag }, i) => ({
+      tag,
+      samples: playedAudio(voicePaths[i], tag),
+      offsetSeconds: startOf(tag) - bedStart,
     })),
-    SAMPLE_RATE,
+  ]);
+  const bedDuration = bed.length / SAMPLE_RATE;
+  const overlappingVoices = playedVoices.filter(
+    ({ samples, offsetSeconds }) =>
+      samples.length > 0 &&
+      bedDuration > 0 &&
+      offsetSeconds < bedDuration &&
+      offsetSeconds + samples.length / SAMPLE_RATE > 0,
   );
+  if (overlappingVoices.length === 0) {
+    fail("the voices do not overlap the bed, so there is nothing to carve");
+  }
+  // Every overlapping voice summed onto the BED's clock before anything is measured.
+  const mixed = carveApi.mixCarveSources(overlappingVoices, SAMPLE_RATE);
+  const voice = bed.length < mixed.length ? mixed.subarray(0, bed.length) : mixed;
   if (voice.length === 0) fail("the voices do not overlap the bed, so there is nothing to carve");
   const bands = carveApi.analyseCarveBands(voice, SAMPLE_RATE, profile);
-
-  // The level half of the carve needs both sides: "how far over the speech is this
-  // bed" cannot be answered by listening to one of them. No offset — the mix is
-  // already on the bed's clock.
-  const bed = bedPath ? decode(bedPath) : null;
-  const duck = bed ? carveApi.analyseCarveDuck(voice, bed, SAMPLE_RATE, profile, 0) : [];
+  const duck =
+    profile.duckDb > 0 ? carveApi.analyseCarveDuck(voice, bed, SAMPLE_RATE, profile, 0) : [];
 
   // Anything the author built by hand survives a carve; only the previous
   // carve's own nodes are replaced. That is what `fromCarve` is for.
@@ -619,16 +801,17 @@ async function main() {
     return;
   }
 
-  let stripped = bedTag;
-  for (const attr of ["data-fx-carve", "data-fx-chain", "data-automation"]) {
-    stripped = stripped.replace(new RegExp(`\\s${attr}="[^"]*"`, "i"), "");
-  }
+  const stripped = stripAttrs(
+    bedTag,
+    new Set(["data-fx-carve", "data-fx-chain", "data-automation"]),
+  );
   // Inserted before the tag's own closing ">", which is the only place they can
   // go: `stripped` is the opening tag alone, so appending would land outside it.
   const nextTag = stripped.replace(/\/?>$/, (close) => `${written}${close}`);
   if (nextTag === stripped) fail("attribute write produced no change — refusing to save");
   try {
-    saveComposition(compPath, html.replace(bedTag, nextTag));
+    const next = html.slice(0, bedEl.start) + nextTag + html.slice(bedEl.end);
+    saveComposition(compPath, next, undefined, html);
   } catch (error) {
     fail(`could not save ${shown(args.comp)}: ${error.message}`);
   }

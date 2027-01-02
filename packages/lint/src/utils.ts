@@ -16,7 +16,13 @@ export type OpenTag = {
   endIndex?: number;
 };
 
+export function executableScriptType(value: string | null): boolean {
+  const type = value?.trim() ?? "";
+  return !type || /^(module|(text|application)\/(java|ecma)script)$/i.test(type);
+}
+
 export type ExtractedBlock = {
+  inactive?: boolean;
   contentStart?: number;
   file?: string;
   rootRelativePath?: string;
@@ -35,7 +41,7 @@ export const TIMELINE_REGISTRY_INIT_PATTERN =
 export const TIMELINE_REGISTRY_OBJECT_LITERAL_PATTERN =
   /window\.__timelines\s*=\s*\{\s*(?:["'][^"']+["']|[A-Za-z_$][\w$]*)\s*:/i;
 export const TIMELINE_REGISTRY_ASSIGN_PATTERN =
-  /window\.__timelines(?:\[[^\]]+\]|\.[A-Za-z_$][\w$]*)\s*=/i;
+  /window\.__timelines(?:\[[^\]]+\]|\.[A-Za-z_$][\w$]*)\s*=(?!=)/i;
 // The bracket branch accepts either a quoted string key (`["root"]`) or a
 // computed key (`[spec.id]`, `[id]`) — a bare-identifier-only bracket branch
 // missed `window.__timelines[spec.id] = tl`, a pattern the shipped
@@ -47,7 +53,7 @@ export const WINDOW_TIMELINE_ASSIGN_PATTERN =
   /window\.__timelines(?:\[\s*(?:["']([^"']+)["']|[A-Za-z_$][\w$.]*)\s*\]|\.\s*([A-Za-z_$][\w$]*))\s*=\s*([A-Za-z_$][\w$]*)/i;
 
 const TIMELINE_REGISTRY_KEY_PATTERN =
-  /window\.__timelines(?:\[\s*["']([^"']+)["']\s*\]|\.\s*([A-Za-z_$][\w$]*))\s*(?:\?\?|\|\||&&)?=/g;
+  /window\.__timelines(?:\[\s*["']([^"']+)["']\s*\]|\.\s*([A-Za-z_$][\w$]*))\s*(?:\?\?|\|\||&&)?=(?!=)/g;
 
 // The `window.__timelines = { ... }` object-literal body (group 1), captured so its
 // `key: value` entries can be scanned for registered keys.
@@ -59,7 +65,7 @@ const TIMELINE_REGISTRY_OBJECT_OPEN_PATTERN = /window\.__timelines\s*=\s*\{/i;
 // A single object-literal entry whose value is an identifier (real timeline registration),
 // e.g. `main: tl` or `"comp-1": tl`. Captures the key in group 1 (quoted) or 2 (bare).
 const TIMELINE_REGISTRY_OBJECT_ENTRY_PATTERN =
-  /(?:["']([^"']+)["']|([A-Za-z_$][\w$]*))\s*:\s*[A-Za-z_$][\w$]*/g;
+  /(?:["']([^"']+)["']|(?<![\w$])([A-Za-z_$][\w$]*))\s*:\s*[A-Za-z_$][\w$]*/g;
 
 export function parseHtmlStructure(source: string): {
   tags: OpenTag[];
@@ -105,7 +111,7 @@ export function parseHtmlStructure(source: string): {
         const rawAttrs = origin
           ? source.slice(origin.nameEnd, parser.endIndex)
           : raw.slice(name.length + 1, -1);
-        const attrs = rawAttrs.replace(/\s*\/$/, "");
+        const attrs = rawAttrs.endsWith("/") ? rawAttrs.slice(0, -1).trimEnd() : rawAttrs;
         const tag = { raw, name, attrs, index };
         tags.push(tag);
         const sameNameStack = openTagsByName.get(name) ?? [];
@@ -157,40 +163,42 @@ const hasCompositionMarker = (tag: OpenTag): boolean =>
     readAttr(tag.raw, "data-height"),
   );
 
-// fallow-ignore-next-line complexity
+const NEVER_ROOT = new Set(["script", "style", "meta", "link", "title"]);
+
+/** What a document's body holds, each element's children included. */
+function bodyRange(bodyTag: OpenTag | undefined, source: string): [number, number] {
+  if (!bodyTag) return [0, source.length];
+  return [bodyTag.index + bodyTag.raw.length, bodyTag.closeIndex ?? source.length];
+}
+
+/** Whether the player would take the element as the page's root: a scene mounted from another file is not. */
+const isPageRoot = (tag: OpenTag): boolean =>
+  readDecodedAttr(tag.raw, "data-composition-id") !== null &&
+  readDecodedAttr(tag.raw, "data-composition-src") === null;
+
+/** The elements directly in `<body>` that could be its root. */
+function rootCandidates(tags: readonly OpenTag[], bodyStart: number, bodyEnd: number): OpenTag[] {
+  const found: OpenTag[] = [];
+  // The tag list is flat: an element's own children come right after it, to the end when it is never closed.
+  let next = bodyStart;
+  for (const tag of tags) {
+    if (tag.index < next || tag.index >= bodyEnd || NEVER_ROOT.has(tag.name)) continue;
+    if ((tag.name === "html" || tag.name === "head") && !hasCompositionMarker(tag)) continue;
+    found.push(tag);
+    next = tag.endIndex ?? Infinity;
+  }
+  return found;
+}
+
+/** The composition's root: the element directly in `<body>` the player takes. Else the first that could be it, so the
+ * rules name what it lacks: a marked scene inside or beside it doesn't stand in for it. */
 export function findRootTag(source: string, parsedTags?: readonly OpenTag[]): OpenTag | null {
   const tags = parsedTags ?? parseHtmlStructure(source).tags;
   const bodyTag = tags.find((tag) => tag.name === "body");
   if (bodyTag && hasCompositionMarker(bodyTag)) return bodyTag;
-  const bodyStart = bodyTag ? bodyTag.index + bodyTag.raw.length : 0;
-  const bodyEnd = bodyTag?.closeIndex ?? source.length;
-  const bodyTags = tags.filter((tag) => tag.index >= bodyStart && tag.index < bodyEnd);
-  // Set when a leading <svg> defs block is skipped (see below) — extractOpenTags
-  // is a flat, nesting-unaware scan, so without this the very next tag it
-  // returns is the svg's own nested child (<defs>, <filter>, ...), not the
-  // sibling that follows the closed </svg>.
-  let skipBefore = -1;
-  for (const tag of bodyTags) {
-    if (tag.index < skipBefore) continue;
-    if (["script", "style", "meta", "link", "title"].includes(tag.name)) continue;
-    if ((tag.name === "html" || tag.name === "head") && !hasCompositionMarker(tag)) continue;
-    // A leading <svg> block (icon/gradient/filter <defs>, referenced by url(#id)
-    // from elsewhere in the document) is shared visual plumbing, not the
-    // composition root — two independent reports of this being mistaken for
-    // the root, manufacturing root_missing_composition_id/root_missing_dimensions
-    // on an otherwise-correct composition. Only skip it when it carries none of
-    // the composition markers itself, so an intentionally SVG-rooted composition
-    // (data-composition-id/data-width/data-height directly on the <svg>) is
-    // still eligible as the root.
-    if (tag.name === "svg" && !hasCompositionMarker(tag)) {
-      // No closing tag found (malformed HTML) — skip everything rather than
-      // risk returning one of the svg's own children as the root.
-      skipBefore = tag.endIndex ?? Infinity;
-      continue;
-    }
-    return tag;
-  }
-  return null;
+  const candidates = rootCandidates(tags, ...bodyRange(bodyTag, source));
+  const plain = (tag: OpenTag) => tag.name === "svg" && !hasCompositionMarker(tag);
+  return candidates.find(isPageRoot) ?? candidates.find((tag) => !plain(tag)) ?? null;
 }
 
 /**
@@ -223,6 +231,19 @@ export function hasUnquotedLessThan(attrs: string): boolean {
 
 export function readAttr(tagSource: string, attr: string): string | null {
   return readAttributeValue(tagSource, attr, false) || null;
+}
+
+export type Stage = { width: number; height: number };
+
+export function pixels(value: string): number | undefined {
+  const match = /^\s*(\d+(?:\.\d+)?)px\s*$/i.exec(value);
+  return match ? Number(match[1]) : undefined;
+}
+
+export function stageOf(rootTag: OpenTag | null): Stage | undefined {
+  const width = Number.parseInt(readAttr(rootTag?.raw ?? "", "data-width") ?? "", 10);
+  const height = Number.parseInt(readAttr(rootTag?.raw ?? "", "data-height") ?? "", 10);
+  return width > 0 && height > 0 ? { width, height } : undefined;
 }
 
 const tagAttributes = new WeakMap<OpenTag, Map<string, string>>();
@@ -271,12 +292,25 @@ export function mediaTimeWindow(tagSource: string): { start: number; end: number
   return { start: timing.start, end: timing.start + timing.duration };
 }
 
+// 2 ms plus float slack: 0.3 - 0.298 evaluates just above 0.002.
+const ROUNDING_TOLERANCE_SECONDS = 0.0021;
+
+export function spansOverlapBeyondRounding(
+  aStart: number,
+  aEnd: number,
+  bStart: number,
+  bEnd: number,
+): boolean {
+  const shared = Math.min(aEnd, bEnd) - Math.max(aStart, bStart);
+  return spansOverlap(aStart, aEnd, bStart, bEnd) && shared > ROUNDING_TOLERANCE_SECONDS;
+}
+
 export function mediaWindowsOverlap(
   a: { start: number; end: number } | null,
   b: { start: number; end: number } | null,
 ): boolean {
   if (!a || !b) return true;
-  return spansOverlap(a.start, a.end, b.start, b.end);
+  return spansOverlapBeyondRounding(a.start, a.end, b.start, b.end);
 }
 
 /** Read an HTML attribute using browser-equivalent character-reference decoding. */
@@ -299,7 +333,10 @@ function setBounded<K, V>(cache: Map<K, V>, key: K, value: V, limit: number): V 
 const rawTagAttrCache = new Map<string, Map<string, string>>();
 const decodedTagAttrCache = new Map<string, Map<string, string>>();
 
-function parseTagAttributes(tagSource: string, decodeEntities: boolean): Map<string, string> {
+export function parseTagAttributes(
+  tagSource: string,
+  decodeEntities: boolean,
+): ReadonlyMap<string, string> {
   const cache = decodeEntities ? decodedTagAttrCache : rawTagAttrCache;
   const cached = cache.get(tagSource);
   if (cached) return cached;
@@ -637,6 +674,19 @@ function isLibraryBanner(comment: Comment): boolean {
     (/@license\b/.test(value) && /\bThree\.js Authors\b/.test(value)) ||
     (src !== undefined && /(?:^|\/)gsap(?:@[^/]+)?\/dist\/[^/]+\.js$/.test(src))
   );
+}
+
+const LIBRARY_FILE_NAME = /^([a-z\d]+)(?:[-.](?:core|module|webgpu|\d+))*\.m?js$/i;
+const GREENSOCK_TITLE = /\/\*!\s*\*\s*([A-Z]\w+):?\s+\d/g;
+
+/** A linked file that is GSAP or Three.js itself. A bundle with author code keeps the banner, not the file name. */
+export function isLibraryBuild(fileName: string, source: string): boolean {
+  const name = LIBRARY_FILE_NAME.exec(fileName)?.[1];
+  if (!name) return false;
+  if (name === "three") return source.includes("Three.js Authors");
+  if (!source.includes("GreenSock")) return false;
+  const title = name === "gsap" ? "GSAP" : name;
+  return [...source.matchAll(GREENSOCK_TITLE)].some((banner) => banner[1] === title);
 }
 
 /** A library's UMD wrapper `function (g, f) { ...define.amd... }(this, function (e) {...})`, AMD in its own body. */

@@ -124,6 +124,8 @@ export interface CompositionAssemblyInput<TElement extends AssemblyAttributed> {
    * composition's entire stylesheet on mount while its render stayed correct.
    */
   contentNode: AssemblyQueryable<TElement>;
+  /** Nested mounts are not competing scene roots inside a template. */
+  templateRoots?: TElement[];
 
   /**
    * The parsed document's `<head>`, when the composition was loaded as a full
@@ -224,10 +226,12 @@ export function planCompositionAssembly<
 >(input: CompositionAssemblyInput<TElement>): CompositionAssemblyPlan<TElement> {
   const { contentNode, head, documentElement, hasTemplate, compositionId } = input;
 
-  const compositionRoots = toArray(contentNode.querySelectorAll(COMPOSITION_ROOT_SELECTOR));
+  const compositionRoots =
+    input.templateRoots ?? toArray(contentNode.querySelectorAll(COMPOSITION_ROOT_SELECTOR));
   const innerRoot = compositionId
-    ? (compositionRoots.find((root) => root.getAttribute(COMPOSITION_ID_ATTR) === compositionId) ??
-      null)
+    ? (compositionRoots.find(
+        (root) => root.getAttribute(COMPOSITION_ID_ATTR)?.trim() === compositionId,
+      ) ?? null)
     : (compositionRoots[0] ?? null);
 
   // The id declared inside the content, even when the host asked for a
@@ -269,6 +273,24 @@ export function planCompositionAssembly<
 
 export type NestedHostSkipReason = "circular composition reference" | "nesting depth exceeded";
 
+export interface CompositionHostElement {
+  readonly localName: string;
+  readonly parentElement: CompositionHostElement | null;
+  getAttribute(name: string): string | null;
+}
+
+/** Whether an element loads the file it names: a drawing does not. Goes by tags, as linkedom gives HTML in a foreignObject the SVG namespace. */
+export function loadsCompositionFile(element: CompositionHostElement): boolean {
+  if (element.getAttribute(COMPOSITION_SRC_ATTR) === null) return false;
+  if (element.localName === "div") return true;
+  for (let at: CompositionHostElement | null = element; at; at = at.parentElement) {
+    const tag = at.localName.toLowerCase();
+    if (tag === "svg") return false;
+    if (tag === "foreignobject" && at !== element) return true;
+  }
+  return true;
+}
+
 export interface NestedCompositionHost<TElement> {
   host: TElement;
   src: string;
@@ -286,7 +308,7 @@ export interface NestedCompositionHosts<TElement> {
  * `ancestry` is the chain down to and including the assembled composition's own
  * `src`, so a top-level host is enumerated with `[itsOwnSrc]`.
  */
-export function enumerateNestedCompositionHosts<TElement extends AssemblyAttributed>(
+export function enumerateNestedCompositionHosts<TElement extends CompositionHostElement>(
   assembledHost: AssemblyQueryable<TElement>,
   ancestry: readonly string[],
 ): NestedCompositionHosts<TElement> {
@@ -295,7 +317,7 @@ export function enumerateNestedCompositionHosts<TElement extends AssemblyAttribu
 
   for (const nestedHost of assembledHost.querySelectorAll(COMPOSITION_HOST_SELECTOR)) {
     const src = nestedHost.getAttribute(COMPOSITION_SRC_ATTR);
-    if (!src) continue;
+    if (!src || !loadsCompositionFile(nestedHost)) continue;
     if (ancestry.includes(src)) {
       skipped.push({ src, reason: "circular composition reference" });
       continue;

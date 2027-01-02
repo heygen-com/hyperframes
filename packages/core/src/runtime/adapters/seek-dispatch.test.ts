@@ -4,6 +4,7 @@ import {
   dropPendingSeeks,
   forceDispatchSeekEvent,
   isSeekCompletionBarrierActive,
+  pendingSeekHolds,
   registerSeekCompletion,
   resetSeekDispatchState,
   seekCompletionsSettled,
@@ -14,6 +15,28 @@ import {
 describe("seek-dispatch", () => {
   beforeEach(() => {
     resetSeekDispatchState();
+  });
+
+  it("waits for the copies a caller needs and leaves the others", async () => {
+    const [shown, offScreen] = [document.createElement("video"), document.createElement("video")];
+    let shownLoads = () => {};
+    registerSeekCompletion(new Promise<void>((done) => (shownLoads = done)), "video-frame", shown);
+    registerSeekCompletion(new Promise<void>(() => {}), "video-frame", offScreen);
+    const waited = vi.fn();
+    const wait = waitForSeekCompletion(undefined, (video) => video === shown).then(waited);
+    await new Promise((resolve) => setTimeout(resolve));
+    expect(waited).not.toHaveBeenCalled();
+    shownLoads();
+    await wait;
+    expect(waited).toHaveBeenCalledOnce();
+    await expect(waitForSeekCompletion({ timeoutMs: 0 })).rejects.toThrow("video-frame");
+  });
+
+  it("waits until a copy is served only for a caller that leaves off-screen copies out", async () => {
+    registerSeekCompletion(new Promise<void>(() => {}), "video-frame", undefined, true);
+    await waitForSeekCompletion({ timeoutMs: 0 });
+    const reload = waitForSeekCompletion({ timeoutMs: 0, offScreenCopies: false });
+    await expect(reload).rejects.toThrow("video-frame");
   });
 
   it("dispatchSeekEvent fires an hf-seek event with the time", () => {
@@ -239,6 +262,17 @@ describe("seek-dispatch", () => {
       { status: "rejected", reason: failure },
     ]);
     await expect(waitForSeekCompletion()).resolves.toBeUndefined();
+  });
+
+  it("counts the open waits by kind, and forgets the settled ones", async () => {
+    let settle = () => {};
+    registerSeekCompletion(new Promise<void>((resolve) => (settle = resolve)), "hf-seek");
+    registerSeekCompletion(new Promise(() => {}), "vfx");
+    registerSeekCompletion(new Promise(() => {}), "vfx");
+    expect(pendingSeekHolds()).toEqual({ "hf-seek": 1, vfx: 2 });
+    settle();
+    await Promise.resolve();
+    await vi.waitFor(() => expect(pendingSeekHolds()).toEqual({ vfx: 2 }));
   });
 
   // Main had no deadline: a hold that never settles waited out the caller's protocol timeout.

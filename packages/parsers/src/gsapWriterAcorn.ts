@@ -33,6 +33,7 @@ import {
   parseGsapScriptAcornForWrite,
   type ParsedGsapAcornForWrite,
   type TweenCallInfo,
+  readExpandedTweens,
 } from "./gsapParserAcorn.js";
 import {
   classifyPropertyGroup,
@@ -183,21 +184,32 @@ function findTimelineDeclarationStatement(ast: Node, timelineVar: string): Node 
 
 // ── Property splice helpers ───────────────────────────────────────────────────
 
+function trailingCommaEnd(source: string, from: number): number {
+  for (const tok of tokenizer(source.slice(from), {
+    ecmaVersion: "latest",
+    sourceType: "script",
+  })) {
+    return tok.type === tokTypes.comma ? from + tok.end : from;
+  }
+  return from;
+}
+
 /**
- * Remove a property from a properties array, handling its comma.
- * `editableProps` must be the isObjectProperty-filtered subset in source order.
+ * Remove a property from a properties/elements array, handling its comma.
+ * `allProps` must be the full list in source order (including SpreadElement)
+ * so splicing never deletes or leaves stray commas beside sibling spreads.
  */
-function removeProp(ms: MagicString, propNode: Node, editableProps: Node[]): void {
-  const idx = editableProps.indexOf(propNode);
+function removeProp(ms: MagicString, propNode: Node, allProps: Node[]): void {
+  const idx = allProps.indexOf(propNode);
   if (idx === -1) return;
-  if (editableProps.length === 1) {
-    ms.remove(propNode.start, propNode.end);
+  if (allProps.length === 1) {
+    ms.remove(propNode.start, trailingCommaEnd(ms.original, propNode.end));
   } else if (idx === 0) {
     // First prop: remove from its start to next prop start (drops trailing ", ")
-    ms.remove(editableProps[0].start, editableProps[1].start);
+    ms.remove(allProps[0].start, allProps[1].start);
   } else {
     // Non-first: remove from prev prop end to this prop end (drops leading ", ")
-    ms.remove(editableProps[idx - 1].end, propNode.end);
+    ms.remove(allProps[idx - 1].end, propNode.end);
   }
 }
 
@@ -379,6 +391,43 @@ function findInsertionPoint(parsed: ParsedGsapAcornForWrite): number | null {
   }
   if (!parsed.hasTimeline) return null;
   return tlDecl?.end ?? (parsed.ast.end as number);
+}
+
+/** Adds a statement that runs exactly once: a last tween in a loop, helper or branch moves it to the block's end. */
+function insertTimelineStatement(
+  ms: MagicString,
+  script: string,
+  parsed: ParsedGsapAcornForWrite,
+  code: string,
+): boolean {
+  const insertionPoint = findInsertionPoint(parsed);
+  if (insertionPoint === null) return false;
+  const lastTween = parsed.located.at(-1)?.call;
+  const block = lastTween && blockNamingTimeline(lastTween, parsed.timelineVar, script);
+  if (block && !block.body.includes(findEnclosingExpressionStatement(lastTween.ancestors)))
+    appendAtBlockEnd(ms, script, block, [code], lastTween.node.end);
+  else ms.appendLeft(insertionPoint, `\n${code}`);
+  return true;
+}
+
+/** The nearest block around a tween that declares or assigns its timeline: two scenes can each have their own `tl`. */
+function blockNamingTimeline(
+  tween: TweenCallInfo,
+  timelineVar: string,
+  script: string,
+): { body: Node[]; end: number } | undefined {
+  const names = (node: Node) => node && script.slice(node.start, node.end) === timelineVar;
+  return [...tween.ancestors]
+    .reverse()
+    .find(
+      ({ body }) =>
+        Array.isArray(body) &&
+        body.some(
+          ({ declarations, expression }: Node) =>
+            declarations?.some((declarator: Node) => names(declarator.id)) ||
+            names(expression?.left),
+        ),
+    );
 }
 
 /**
@@ -635,6 +684,55 @@ export function retimeClipTweensInScript(
   return { script: wrote ? ms.toString() : script, changed };
 }
 
+/** Whether a tween that `want` retimes kept both its start and its length. */
+function isLeft(
+  was: GsapAnimation,
+  now: GsapAnimation,
+  want: { start: number; duration?: number },
+) {
+  const differs = (a = 0, b = 0) => Math.abs(a - b) > 0.001;
+  return (
+    was.resolvedStart === now.resolvedStart &&
+    was.duration === now.duration &&
+    (differs(was.resolvedStart, want.start) || differs(was.duration, want.duration))
+  );
+}
+
+/** Where `r` wants a tween that plays from `start` for `duration`. */
+function wantedPlay({ start, duration }: { start: number; duration?: number }, r: ClipTweenRetime) {
+  if (r.kind === "shift") return { start: Math.max(0, start + r.delta), duration };
+  if (!isLiveRetime(r)) return { start, duration };
+  const ratio = r.newDuration / r.oldDuration;
+  const scaled = Math.max(0, r.newStart + (start - r.oldStart) * ratio);
+  return { start: scaled, duration: duration && duration * ratio };
+}
+
+/**
+ * The ids of the tweens on the retimed clips that play in `retimed` as they did in `script`, though a retime would
+ * change them: written once for several tweens or targets, or set by something outside the clip.
+ */
+export function tweensLeftBehind(
+  script: string,
+  retimed: string,
+  retimes: readonly ClipTweenRetime[],
+  root?: ParentNode,
+): string[] {
+  const before = readExpandedTweens(script)?.tweens ?? [];
+  const after = readExpandedTweens(retimed)?.tweens ?? [];
+  if (before.length !== after.length) return [];
+  const queries = new Map<string, Element[]>();
+  const matchers = retimes.map((r) => clipTweenMatcher(r.targetSelector, root, queries, "some"));
+  const left = before.filter(({ animation: was }, i) => {
+    // A `set` at 0 that several clips share is how they all begin.
+    const opens = was.method === "set" && was.resolvedStart === 0;
+    if (was.global || opens || was.resolvedStart === undefined) return false;
+    const play = { start: was.resolvedStart, duration: was.duration };
+    const now = after[i]!.animation;
+    return retimes.some((r, at) => matchers[at]!(was) && isLeft(was, now, wantedPlay(play, r)));
+  });
+  return left.map(({ animation }) => animation.id);
+}
+
 /** Copies each tween on `fromSelector` for `toSelector`, `delta` seconds later, in its own argument text. Exact or
  *  absent: only a tween at a number, written straight in the timeline's own block, is copied. */
 export function copyAnimationsInScript(
@@ -712,19 +810,28 @@ function indentAt(script: string, at: number): string {
   return /^[ \t]*/.exec(script.slice(script.lastIndexOf("\n", at - 1) + 1))![0];
 }
 
-/** At the end of the timeline's own block, before its return, so nothing that follows in its scope is pushed back. */
+/** At the end of the timeline's own block, before it can return, so nothing that follows in its scope is pushed back. */
 function appendAtBlockEnd(
   ms: MagicString,
   script: string,
   block: { body: Node[]; end: number },
   lines: string[],
+  after: number = block.body.at(-1)?.start ?? 0,
 ): void {
   if (lines.length === 0) return;
   const last = block.body.at(-1);
+  const exit = block.body.find((statement) => statement.start >= after && canReturn(statement));
   const indent = last ? indentAt(script, last.start) : "";
   const code = lines.map((line) => `${indent}${line}`).join("\n");
-  if (last?.type === "ReturnStatement") ms.appendLeft(last.start, `${code.trimStart()}\n${indent}`);
+  if (exit) ms.appendLeft(exit.start, `${code.trimStart()}\n${indent}`);
   else ms.appendLeft(last?.end ?? block.end, `\n${code}`);
+}
+
+function canReturn(statement: Node): boolean {
+  let found = false;
+  const ownStatements = { ...acornWalk.base, Function() {} };
+  acornWalk.simple(statement, { ReturnStatement: () => void (found = true) }, ownStatements);
+  return found;
 }
 
 /** A number shifted by `delta`; a label, as written, when the copy stays at the same time. A position relative to the
@@ -868,9 +975,7 @@ export function addAnimationToScript(
   if (globalSetPoint !== null) {
     ms.appendLeft(globalSetPoint, statementCode + "\n");
   } else {
-    const insertionPoint = findInsertionPoint(parsed);
-    if (insertionPoint === null) return { script, id: "" };
-    ms.appendLeft(insertionPoint, "\n" + statementCode);
+    if (!insertTimelineStatement(ms, script, parsed, statementCode)) return { script, id: "" };
   }
 
   const result = ms.toString();
@@ -899,7 +1004,7 @@ function removeCallFromMagicString(ms: MagicString, call: TweenCallInfo, script:
   const N = call.node;
   const exprStmt = findEnclosingExpressionStatement(call.ancestors);
   if (N.callee?.object?.type !== "CallExpression" && exprStmt?.expression === N) {
-    removeStatementFromMagicString(ms, exprStmt, script);
+    removeStatementFromMagicString(ms, exprStmt, call.ancestors, script);
   } else {
     // Chain link — splice out `.method(args)` from N.callee.object.end to N.end
     ms.remove(N.callee.object.end, N.end);
@@ -909,8 +1014,15 @@ function removeCallFromMagicString(ms: MagicString, call: TweenCallInfo, script:
 function removeStatementFromMagicString(
   ms: MagicString,
   statement: ExpressionStatement,
+  ancestors: Node[],
   script: string,
 ): void {
+  const parent = ancestors[ancestors.indexOf(statement) - 1];
+  if (!Array.isArray(parent.body) && parent.type !== "SwitchCase") {
+    // The only statement of an if or a loop without braces: with nothing in its place, that takes the next one.
+    ms.overwrite(statement.start, statement.end, ";");
+    return;
+  }
   const end = statement.end + (script[statement.end] === "\n" ? 1 : 0);
   ms.remove(statement.start, end);
 }
@@ -953,14 +1065,25 @@ function removeCallsFromScript(script: string, calls: TweenCallInfo[]): string {
   return ms.toString();
 }
 
-function removeCallsInMagicString(ms: MagicString, calls: TweenCallInfo[], script: string): void {
+function outermostCalls(calls: TweenCallInfo[]): TweenCallInfo[] {
+  const nodes = new Set(calls.map(({ node }) => node));
+  return calls.filter(
+    ({ ancestors }) =>
+      !ancestors.some((node, i) => nodes.has(node) && node.arguments.includes(ancestors[i + 1])),
+  );
+}
+
+function removeCallsInMagicString(ms: MagicString, all: TweenCallInfo[], script: string): void {
+  const calls = outermostCalls(all);
   const removedNodes = new Set(calls.map(({ node }) => node));
-  const statements = new Set<ExpressionStatement>();
+  const statements = new Map<ExpressionStatement, TweenCallInfo>();
   for (const call of calls) {
     const statement = fullyRemovedStatement(call, removedNodes);
-    if (statement) statements.add(statement);
+    if (statement) statements.set(statement, call);
   }
-  for (const statement of statements) removeStatementFromMagicString(ms, statement, script);
+  for (const [statement, call] of statements) {
+    removeStatementFromMagicString(ms, statement, call.ancestors, script);
+  }
   for (const call of calls) {
     if (statements.has(findEnclosingExpressionStatement(call.ancestors))) continue;
     removeCallFromMagicString(ms, call, script);
@@ -1050,10 +1173,8 @@ export function dedupePositionWritesInScript(
   if (posWrites.length <= 1) return script;
   const keeper = posWrites.find((l) => l.id === keepId) ?? posWrites[posWrites.length - 1]!;
   const ms = new MagicString(script);
-  for (const l of posWrites) {
-    if (l === keeper) continue;
-    removeCallFromMagicString(ms, l.call, script);
-  }
+  const extra = posWrites.filter((l) => l !== keeper).map((l) => l.call);
+  for (const call of outermostCalls(extra)) removeCallFromMagicString(ms, call, script);
   return ms.toString();
 }
 
@@ -1788,7 +1909,7 @@ export function removeKeyframeFromScript(
     return ms.toString();
   }
 
-  const allProps = (kfNode.properties ?? []).filter((p: Node) => isObjectProperty(p));
+  const allProps: Node[] = kfNode.properties ?? [];
   removeProp(ms, match.prop, allProps);
   return ms.toString();
 }
@@ -1915,7 +2036,7 @@ export function removePropertyFromAnimation(
   if (!objNode) return script;
   const propNode = findPropertyNode(objNode, property);
   if (!propNode) return script;
-  const allProps = (objNode.properties ?? []).filter((p: Node) => isObjectProperty(p));
+  const allProps: Node[] = objNode.properties ?? [];
   const ms = new MagicString(script);
   removeProp(ms, propNode, allProps);
   return ms.toString();
@@ -1950,14 +2071,14 @@ export function removeAllKeyframesFromScript(script: string, animationId: string
   // a second tl.to/tl.set) so the collapsed hold is the lone position source. Only
   // position siblings are stripped; rotation/opacity/etc. for the selector remain.
   if (target.animation.propertyGroup === "position") {
-    for (const l of parsed.located) {
-      if (l === target) continue;
-      if (
+    const siblings = parsed.located.filter(
+      (l) =>
+        l !== target &&
         l.animation.targetSelector === target.animation.targetSelector &&
-        l.animation.propertyGroup === "position"
-      ) {
-        removeCallFromMagicString(ms, l.call, script);
-      }
+        l.animation.propertyGroup === "position",
+    );
+    for (const call of outermostCalls(siblings.map((l) => l.call))) {
+      removeCallFromMagicString(ms, call, script);
     }
   }
   return ms.toString();
@@ -2146,7 +2267,7 @@ export function materializeKeyframesFromScript(
 
   const eachProp = findPropertyNode(call.varsArg, "easeEach");
   if (eachProp) {
-    const allProps = (call.varsArg.properties ?? []).filter((p: Node) => isObjectProperty(p));
+    const allProps: Node[] = call.varsArg.properties ?? [];
     removeProp(ms, eachProp, allProps);
   }
 
@@ -2220,8 +2341,6 @@ export function addAnimationWithKeyframesToScript(
 ): { script: string; id: string } {
   const parsed = parseGsapScriptAcornForWrite(script);
   if (!parsed) return { script, id: "" };
-  const insertionPoint = findInsertionPoint(parsed);
-  if (insertionPoint === null) return { script, id: "" };
 
   const sorted = [...keyframes].sort((a, b) => a.percentage - b.percentage);
   const kfObjCode = buildKeyframeObjectCode(sorted, easeEach);
@@ -2230,7 +2349,7 @@ export function addAnimationWithKeyframesToScript(
   const stmtCode = `${parsed.timelineVar}.to(${scriptJson(targetSelector)}, { ${varParts.join(", ")} }, ${valueToCode(position)});`;
 
   const ms = new MagicString(script);
-  ms.appendLeft(insertionPoint, "\n" + stmtCode);
+  if (!insertTimelineStatement(ms, script, parsed, stmtCode)) return { script, id: "" };
 
   const result = ms.toString();
   const reParsed = parseGsapScriptAcornForWrite(result);
@@ -2414,16 +2533,17 @@ function isAddLabelCall(expr: Node, timelineVar: string, name: string, script: s
   );
 }
 
-/** Every `tl.addLabel("<name>", …)` ExpressionStatement in the script. */
+/** Every `tl.addLabel("<name>", …)` ExpressionStatement in the script, with its ancestors from the root. */
 function findLabelStatements(
   parsed: ParsedGsapAcornForWrite,
   name: string,
   script: string,
-): Node[] {
-  const targets: Node[] = [];
-  acornWalk.simple(parsed.ast, {
-    ExpressionStatement(node: Node) {
-      if (isAddLabelCall(node.expression, parsed.timelineVar, name, script)) targets.push(node);
+): { statement: Node; ancestors: Node[] }[] {
+  const targets: { statement: Node; ancestors: Node[] }[] = [];
+  acornWalk.ancestor(parsed.ast, {
+    ExpressionStatement(statement: Node, _state: unknown, ancestors: Node[]) {
+      if (isAddLabelCall(statement.expression, parsed.timelineVar, name, script))
+        targets.push({ statement, ancestors: [...ancestors] });
     },
   });
   return targets;
@@ -2437,7 +2557,7 @@ export function addLabelToScript(script: string, name: string, position: number)
   // appending a duplicate. Two same-named addLabel statements make removeLabel
   // over-remove — it deletes every match, including a pre-existing label the
   // user never touched.
-  const existing = findLabelStatements(parsed, name, script)[0];
+  const existing = findLabelStatements(parsed, name, script)[0]?.statement;
   if (existing) {
     const ms = new MagicString(script);
     const posArg = existing.expression.arguments?.[1];
@@ -2452,12 +2572,9 @@ export function addLabelToScript(script: string, name: string, position: number)
     return ms.toString();
   }
 
-  const insertionPoint = findInsertionPoint(parsed);
-  if (insertionPoint === null) return script;
-
   const ms = new MagicString(script);
   const labelCode = `${parsed.timelineVar}.addLabel(${scriptJson(name)}, ${valueToCode(position)});`;
-  ms.appendLeft(insertionPoint, "\n" + labelCode);
+  if (!insertTimelineStatement(ms, script, parsed, labelCode)) return script;
   return ms.toString();
 }
 
@@ -2469,10 +2586,8 @@ export function removeLabelFromScript(script: string, name: string): string {
   if (!targets.length) return script;
 
   const ms = new MagicString(script);
-  for (const target of targets) {
-    const end =
-      target.end < script.length && script[target.end] === "\n" ? target.end + 1 : target.end;
-    ms.remove(target.start, end);
+  for (const { statement, ancestors } of targets) {
+    removeStatementFromMagicString(ms, statement, ancestors, script);
   }
   return ms.toString();
 }
@@ -2485,8 +2600,8 @@ export function removeLabelFromScript(script: string, name: string): string {
  */
 function removePropsByKey(ms: MagicString, objNode: Node, keys: Set<string>): void {
   if (objNode?.type !== "ObjectExpression") return;
-  const allProps = (objNode.properties ?? []).filter(isObjectProperty);
-  const marked = allProps.map((p: Node) => keys.has(propKeyName(p) ?? ""));
+  const allProps: Node[] = objNode.properties ?? [];
+  const marked = allProps.map((p: Node) => isObjectProperty(p) && keys.has(propKeyName(p) ?? ""));
   let i = 0;
   while (i < allProps.length) {
     if (!marked[i]) {
@@ -2495,17 +2610,18 @@ function removePropsByKey(ms: MagicString, objNode: Node, keys: Set<string>): vo
     }
     const blockStart = i;
     while (i < allProps.length && marked[i]) i++;
-    ms.remove(...blockRemoveRange(allProps, blockStart, i));
+    ms.remove(...blockRemoveRange(ms.original, allProps, blockStart, i));
   }
 }
 
 function blockRemoveRange(
+  source: string,
   allProps: Node[],
   blockStart: number,
   blockEnd: number,
 ): [number, number] {
   if (blockStart === 0 && blockEnd === allProps.length)
-    return [allProps[0].start, allProps[allProps.length - 1].end];
+    return [allProps[0].start, trailingCommaEnd(source, allProps[allProps.length - 1].end)];
   if (blockStart === 0) return [allProps[0].start, allProps[blockEnd].start];
   return [allProps[blockStart - 1].end, allProps[blockEnd - 1].end];
 }
@@ -2547,7 +2663,7 @@ function disableArcPath(ms: MagicString, call: TweenCallInfo): boolean {
   if (!mpProp) return false;
   const { x, y } = readLastWaypointXY(mpProp.value);
   if (x === null && y === null) {
-    const allProps = (call.varsArg.properties ?? []).filter(isObjectProperty);
+    const allProps: Node[] = call.varsArg.properties ?? [];
     removeProp(ms, mpProp, allProps);
     return true;
   }
@@ -2590,18 +2706,16 @@ function enableArcPath(
   });
   const vars = call.varsArg;
   if (vars?.type !== "ObjectExpression") return false;
-  // Insert motionPath right after the opening `{` (appendRight at start+1) so the
-  // insertion point can never coincide with the end boundary of the x/y removal
-  // range. upsertProp would appendLeft at `end - 1`, which collides with a
-  // remove-range that ends at the same offset when x/y are the only props —
-  // MagicString then discards the append and the output loses everything.
-  const editable = (vars.properties ?? []).filter(isObjectProperty);
-  const survivesRemoval = editable.some((p: Node) => {
+  // Attach motionPath to the opening `{` (appendLeft at start+1) so it stays
+  // outside any removal range starting right after `{` in compact objects like `{x:100,...}`.
+  const allProps: Node[] = vars.properties ?? [];
+  const survivesRemoval = allProps.some((p: Node) => {
+    if (!isObjectProperty(p)) return true;
     const k = propKeyName(p);
     return k !== "x" && k !== "y";
   });
   const sep = survivesRemoval ? ", " : "";
-  ms.appendRight(vars.start + 1, ` motionPath: ${motionPathCode}${sep}`);
+  ms.appendLeft(vars.start + 1, ` motionPath: ${motionPathCode}${sep}`);
   stripXYFromKeyframes(ms, findPropertyNode(call.varsArg, "keyframes"));
   removePropsByKey(ms, call.varsArg, new Set(["x", "y"]));
   return true;
@@ -2634,7 +2748,7 @@ export function updateArcSegmentInScript(
   const target = locateTween(parsed, animationId);
   if (!target) return script;
 
-  const { call, animation } = target;
+  const { animation } = target;
   if (!animation.arcPath?.enabled) return script;
 
   const segments = [...animation.arcPath.segments];
@@ -2646,23 +2760,14 @@ export function updateArcSegmentInScript(
   const waypoints = extractArcWaypoints(animation);
   if (waypoints.length < 2) return script;
 
-  const motionPathCode = buildMotionPathObjectCode({
-    waypoints,
-    segments,
-    autoRotate: animation.arcPath.autoRotate,
-  });
-
-  const mpProp = findPropertyNode(call.varsArg, "motionPath");
-  if (!mpProp) return script;
-
-  const ms = new MagicString(script);
-  ms.overwrite(mpProp.value.start, mpProp.value.end, motionPathCode);
-  return ms.toString();
+  return writeMotionPathValue(script, target, waypoints, segments, animation.arcPath.autoRotate);
 }
 
 function hasCubicSegments(segments: ArcPathSegment[]): boolean {
   return segments.some((segment) => segment.cp1 != null || segment.cp2 != null);
 }
+
+const REBUILT_MOTION_PATH_KEYS = new Set(["path", "type", "curviness", "autoRotate"]);
 
 function writeMotionPathValue(
   script: string,
@@ -2673,7 +2778,9 @@ function writeMotionPathValue(
 ): string {
   const motionPath = findPropertyNode(target.call.varsArg, "motionPath");
   if (!motionPath) return script;
-  const code = buildMotionPathObjectCode({ waypoints, segments, autoRotate });
+  const isRebuilt = (key: string) => REBUILT_MOTION_PATH_KEYS.has(key);
+  const { entries: otherSettings } = preservedEntries(motionPath.value, script, isRebuilt, {});
+  const code = buildMotionPathObjectCode({ waypoints, segments, autoRotate, otherSettings });
   const ms = new MagicString(script);
   ms.overwrite(motionPath.value.start, motionPath.value.end, code);
   return ms.toString();
@@ -2842,6 +2949,16 @@ const LINEAR_RUN = new Set(["none", "linear"]);
 const PLACED_BY_TIMELINE =
   /\.(?:add|addLabel|addPause|call|repeat|yoyo|duration|timeScale)\s*\(|\b(?:repeat|yoyo)\s*:/;
 
+const placedAfter = ({ animation: a }: { animation: GsapAnimation }) =>
+  !a.global && (a.implicitPosition || typeof a.position !== "number");
+
+export function hasTimelineRelativePlacement(
+  script: string,
+  located: readonly { animation: GsapAnimation }[],
+): boolean {
+  return PLACED_BY_TIMELINE.test(script) || located.some(placedAfter);
+}
+
 /** A percentage keyframe list whose timing is known and whose run is linear, so a trim keeps its render. */
 function linearPercentageKeys(animation: GsapAnimation) {
   const data = animation.keyframes;
@@ -2881,10 +2998,7 @@ function trailingSpanTrim(animation: GsapAnimation) {
 export function trimTrailingKeyframeSpans(previous: string, script: string): string {
   if (script === previous) return script;
   const located = parseGsapScriptAcornForWrite(script)?.located ?? [];
-  // A shorter tween moves what is placed after its end ("+=", ">", no position, add/call/addLabel).
-  const placedAfter = ({ animation: a }: { animation: GsapAnimation }) =>
-    !a.global && (a.implicitPosition || typeof a.position !== "number");
-  if (PLACED_BY_TIMELINE.test(script) || located.some(placedAfter)) return script;
+  if (hasTimelineRelativePlacement(script, located)) return script;
   const trims = located.flatMap((entry) => {
     const trim = trailingSpanTrim(entry.animation);
     return trim ? [{ entry, trim }] : [];
@@ -3120,6 +3234,16 @@ function buildUnrollCallForElement(
   return `${timelineVar}.to(${scriptJson(el.selector)}, { keyframes: ${kfCode}, duration: ${duration}, ease: ${valueToCode(ease)} }, ${posCode});`;
 }
 
+export function isStandaloneTweenCall(call: TweenCallInfo): boolean {
+  if (call.node?.callee?.object?.type === "CallExpression") return false;
+  const a = call.ancestors;
+  const parent = a[a.length - 2];
+  if (parent?.type === "ExpressionStatement") return true;
+  if (parent?.type !== "ArrowFunctionExpression" || parent.body !== call.node) return false;
+  const stmt = a[a.length - 4];
+  return isForEachStatement(stmt) && stmt.expression.arguments?.[0] === parent;
+}
+
 /** Sentinel: the unroll cannot safely reproduce the loop body — caller no-ops. */
 const REFUSE_UNROLL = Symbol("refuse-unroll");
 
@@ -3256,7 +3380,7 @@ export function unrollDynamicAnimations(
   const parsed = parseGsapScriptAcornForWrite(script);
   if (!parsed) return script;
   const target = unrollTarget(parsed, animationId);
-  if (!target) return script;
+  if (!target || !isStandaloneTweenCall(target.call)) return script;
 
   const ms = new MagicString(script);
   const loopNode = findEnclosingLoopNode(target.call.ancestors);

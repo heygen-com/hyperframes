@@ -62,9 +62,42 @@ describe("later clips of a long file in the player on WebKit", () => {
     expect(unproxiedSrc(clip("v2"))).toBe(file);
   });
 
+  const has = (id: string, state: Record<string, unknown>) => {
+    for (const [name, value] of Object.entries(state))
+      Object.defineProperty(clip(id), name, { value, writable: true, configurable: true });
+  };
+  const PICTURE = { networkState: 2, readyState: 4, videoWidth: 1920, seeking: false };
+
+  it.each([
+    ["they have a picture", { ...PICTURE, currentTime: 71 }, "loadeddata"],
+    ["their file turns out to be missing", { networkState: 3 }, "error"],
+  ])("stay out of sight after a jump until %s", (_, state, says) => {
+    has("v0", { ...PICTURE, currentTime: 31 });
+    window.__player?.seek(1);
+    expect(clip("v0").style.visibility).toBe("visible");
+    // Between a new address and its loadstart a browser says there is no source.
+    has("v2", { networkState: 3 });
+    window.__player?.seek(41);
+    expect(src("v2")).toBe(`${file}#t=70`);
+    expect(clip("v2").style.visibility).toBe("hidden");
+    has("v2", { networkState: 2 });
+    clip("v2").dispatchEvent(new Event("loadstart"));
+    expect(clip("v2").style.visibility).toBe("hidden");
+    has("v2", state);
+    clip("v2").dispatchEvent(new Event(says));
+    expect(clip("v2").style.visibility).toBe("visible");
+  });
+
   it("get their src at their in-point when a paused seek lands on one", () => {
     window.__player?.seek(41);
     expect(src("v2")).toBe(`${file}#t=70`);
+  });
+
+  it("are let go once passed, the film's first one too, which was never held", () => {
+    window.__player?.seek(1);
+    expect(clip("v0").preload).toBe("auto");
+    window.__player?.seek(21);
+    expect(clip("v0").preload).toBe("none");
   });
 
   it("keep a src a binding sets while one is held, and play that one when due", () => {

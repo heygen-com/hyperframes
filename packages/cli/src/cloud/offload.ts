@@ -28,9 +28,11 @@ import {
   cleanAssetUrl,
   isRemoteOrInlineUrl,
   resolveLocalAssetCandidates,
+  resolveExistingLocalAsset,
 } from "@hyperframes/parsers/asset-resolution";
 import { findFFmpeg, findFFprobe, getFFmpegInstallHint } from "../browser/ffmpeg.js";
 import { probeAudio } from "../audio/analysis/decode.js";
+import { readBundleFile } from "../server/readBundleFile.js";
 import { formatSizeOverLimit } from "../ui/format.js";
 import { bytesMatchExtension } from "./offloadSniff.js";
 import {
@@ -661,6 +663,22 @@ function scriptCode(fileMap: Map<string, StagedFile>): string {
   return parts.join("\n");
 }
 
+export function scriptInputs(root: string, paths: readonly string[]): Set<string> {
+  const files = new Map<string, StagedFile>();
+  for (const path of paths) {
+    if (!/\.(html?|m?js|cjs|json)$/i.test(path)) continue;
+    const content = readBundleFile(path);
+    if (content) files.set(path, content);
+  }
+  const inputs = new Set<string>();
+  rewriteStringLiterals(scriptCode(files), (url) => {
+    const asset = resolveExistingLocalAsset(root, url);
+    if (asset) inputs.add(asset.resolved);
+    return null;
+  });
+  return inputs;
+}
+
 function assertFitsAsset(path: string, filename: string, size: number): void {
   const maxBytes = ACCEPTED[extname(filename).toLowerCase()]?.maxBytes ?? 0;
   if (size > maxBytes) {
@@ -1124,7 +1142,7 @@ function htmlSrcKey(
 type UrlFor = (rootRelative: string) => string | null;
 
 /** The staged files that references rewriteReferences would replace point at. */
-function referencedFiles(absDir: string, fileMap: Map<string, StagedFile>): Set<string> {
+export function referencedFiles(absDir: string, fileMap: Map<string, StagedFile>): Set<string> {
   const keys = new Set<string>();
   rewriteReferences(absDir, fileMap, (key) => {
     if (fileMap.has(key)) keys.add(key);

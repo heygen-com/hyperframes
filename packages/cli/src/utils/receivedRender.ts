@@ -10,7 +10,7 @@ import {
 import { runSteps, runStepsOff, runStepsOffStamped, step, type Steps } from "./fsSteps.js";
 import { walkBudget } from "./walkBudget.js";
 import { isOwnProject } from "./ownProjects.js";
-import { shellArg } from "./shellArg.js";
+import { pathArg } from "./shellArg.js";
 import {
   htmlReferences,
   cssReferences,
@@ -107,6 +107,35 @@ function refusedReferences(found: OutsideReferences): string {
   }
   if (!found.complete) parts.push(" Some files could not be checked for references.");
   return parts.join("");
+}
+
+const pagePath = (reference: string): string | null => {
+  try {
+    return decodeURIComponent(new URL(reference, "http://project/").pathname.slice(1));
+  } catch {
+    return null;
+  }
+};
+
+export function leftOutScriptHint(
+  projectDir: string,
+  entryFile: string | undefined,
+  failedFiles: readonly string[],
+  given: { includeOutsideFiles?: boolean; refuseOutsideFiles?: boolean } = {},
+): string | null {
+  const failed = new Set(failedFiles.filter((file) => /\.m?js$/i.test(file)));
+  if (failed.size === 0) return null;
+  const absProjectDir = resolve(projectDir);
+  const { assets } = outsideReferences(absProjectDir, entryFile ?? "index.html");
+  const script = [...assets].find((reference) => failed.has(pagePath(reference) ?? ""));
+  if (script === undefined) return null;
+  const flagHelps =
+    given.refuseOutsideFiles !== true && outsideAssetsAllowed(absProjectDir, entryFile, () => {});
+  if (flagHelps && given.includeOutsideFiles === true) return null;
+  const orFlag = flagHelps
+    ? ", or, if you trust it, pass --include-outside-files on each render"
+    : "";
+  return `${terminalText(script)} is a script outside the project folder, so the render left it out. Move it into the project${orFlag}.`;
 }
 
 const SIGNATURE_BYTES = 16;
@@ -284,8 +313,8 @@ interface Refusal {
 const READS_NOTHING_OUTSIDE = "so the render reads nothing outside the project.";
 
 function renderWithOutsideFiles(projectDir: string, entryFile: string | undefined): string {
-  const folder = shellArg(projectDir);
-  const page = entryFile === undefined ? "" : shellArg(`./${entryFile}`);
+  const folder = pathArg(projectDir);
+  const page = entryFile === undefined ? "" : pathArg(`./${entryFile}`);
   if (folder === null || page === null)
     return "hyperframes render with --include-outside-files (and --composition for a page other than index.html) from the project folder";
   return `hyperframes render ${folder}${page && ` --composition ${page}`} --include-outside-files`;

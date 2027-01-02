@@ -6,6 +6,7 @@ import {
 import { hasRelativeLutSource } from "./studioMediaJobs";
 import { openTrackedStudioEdit } from "../utils/studioPendingEdits";
 import type { RecordEditInput } from "../utils/studioFileHistory";
+import type { StudioEditIds } from "../utils/studioPendingEdits";
 
 export type ColorGradingScope = "source-file" | "project";
 export type ColorGradingScopeResult = { changedFiles: number; changedElements: number };
@@ -42,20 +43,29 @@ function colorGradingScopePaths(
   return scope === "source-file" ? [selectedSourceFile] : compositionPaths;
 }
 
+export function applyColorGradingScopeUpdate(
+  options: ApplyColorGradingScopeOptions,
+): Promise<ColorGradingScopeResult> {
+  return openTrackedStudioEdit((editIds) => applyInEdit(options, editIds));
+}
+
 // fallow-ignore-next-line complexity
-export async function applyColorGradingScopeUpdate({
-  scope,
-  value,
-  selectedSourceFile,
-  compositionPaths,
-  projectId,
-  waitForPendingDomEditSaves,
-  readProjectFile,
-  writeProjectFile,
-  recordEdit,
-  reloadPreview,
-  showToast,
-}: ApplyColorGradingScopeOptions): Promise<ColorGradingScopeResult> {
+async function applyInEdit(
+  {
+    scope,
+    value,
+    selectedSourceFile,
+    compositionPaths,
+    projectId,
+    waitForPendingDomEditSaves,
+    readProjectFile,
+    writeProjectFile,
+    recordEdit,
+    reloadPreview,
+    showToast,
+  }: ApplyColorGradingScopeOptions,
+  editIds: StudioEditIds,
+): Promise<ColorGradingScopeResult> {
   await waitForPendingDomEditSaves();
   const copied = value ? keepKnownColorGradingValues(value) : null;
   if (value && copied === null) {
@@ -77,17 +87,15 @@ export async function applyColorGradingScopeUpdate({
     return result.html;
   };
   const paths = colorGradingScopePaths(scope, selectedSourceFile, compositionPaths);
-  const changedPaths = await openTrackedStudioEdit((editIds) =>
-    saveProjectFilesWithHistory({
-      projectId,
-      label: copied ? "Apply color grading" : "Clear color grading",
-      files: Object.fromEntries(paths.map((path) => [path, patchGrading])),
-      readFile: readProjectFile,
-      writeFile: writeProjectFile,
-      recordEdit,
-      editIds,
-    }),
-  );
+  const changedPaths = await saveProjectFilesWithHistory({
+    projectId,
+    label: copied ? "Apply color grading" : "Clear color grading",
+    files: Object.fromEntries(paths.map((path) => [path, patchGrading])),
+    readFile: readProjectFile,
+    writeFile: writeProjectFile,
+    recordEdit,
+    editIds,
+  });
   if (changedPaths.length === 0) {
     showToast("No color grading changed", "info");
     return EMPTY_COLOR_GRADING_SCOPE_RESULT;

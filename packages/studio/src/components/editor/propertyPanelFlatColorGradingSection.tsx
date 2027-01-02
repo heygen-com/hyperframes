@@ -96,6 +96,7 @@ export function FlatColorGradingSection({
   grading,
   assets,
   onImportAssets,
+  lutChoiceVersion,
   onCommitColorGrading,
   onPreviewColorGrading,
   applyScope,
@@ -111,7 +112,8 @@ export function FlatColorGradingSection({
   grading: NormalizedHfColorGrading;
   assets: string[];
   onImportAssets?: (files: FileList, dir?: string) => Promise<string[]>;
-  onCommitColorGrading: (next: NormalizedHfColorGrading) => void;
+  lutChoiceVersion: ColorGradingControllerState["lutChoiceVersion"];
+  onCommitColorGrading: ColorGradingControllerState["commitColorGrading"];
   onPreviewColorGrading: (
     next: NormalizedHfColorGrading | null,
     options?: ColorGradingPreviewOptions,
@@ -155,7 +157,7 @@ export function FlatColorGradingSection({
       resolvedGrading.wheels,
     ],
   );
-  const actions = createColorGradingActions(grading, onCommitColorGrading);
+  const actions = createColorGradingActions(grading, onCommitColorGrading, lutChoiceVersion);
   const scopesRefreshKey = useMemo(() => serializeHfColorGrading(grading), [grading]);
 
   useEffect(() => {

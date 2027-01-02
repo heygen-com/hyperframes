@@ -1,5 +1,6 @@
-import { readdirSync, renameSync, rmSync } from "node:fs";
-import { join } from "node:path";
+import { measureOutputs, type MeasureOutput } from "../../measure/outputPath.js";
+import { readdirSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { defineCommand } from "../../utils/defineCommand.js";
 import type { Example } from "../_examples.js";
 import {
@@ -19,16 +20,15 @@ import {
   outDir,
   parseNumbers,
   parseRange,
-  readClip,
+  readPicked,
   round,
   runFfmpeg,
-  sumOf,
-  videoClip,
   type Frames,
   type Roi,
   type VideoInfo,
 } from "../../measure/media.js";
 import { createStagingDir } from "@hyperframes/core/atomic-file";
+import { removeTreeBestEffort } from "@hyperframes/core/remove-tree";
 import { assertLiteralMediaOutput } from "@hyperframes/parsers/literal-media-input";
 
 export const examples: Example[] = [
@@ -52,40 +52,21 @@ const SHEET_TILES = 24;
 const STRIP_MAX = 12;
 const WINDOWS_MAX = 60;
 
-/** Runs of consecutive indexes, for a short select expression. */
-function runsOf(ks: number[]): [number, number][] {
-  const out: [number, number][] = [];
-  for (const k of ks) {
-    const last = out.at(-1);
-    if (last && k === last[1] + 1) last[1] = k;
-    else out.push([k, k]);
-  }
-  return out;
-}
-
-/** The frames at these indexes (sorted, unique), in order, from one decode pass. */
+/** The frames at these indexes (sorted, unique), in order. */
 function framesAt(info: VideoInfo, ks: number[], roi: Roi, width: number): Frames {
-  const expr = sumOf(
-    runsOf(ks).map(([a, b]) => (a === b ? `eq(n\\,${a})` : `between(n\\,${a}\\,${b})`)),
-  );
-  // Renumbered so the raw output is exactly the picked frames, no gap filled by a repeat.
-  const clip = {
-    ...videoClip(info.path, 0, undefined, info),
-    filters: [`select=${expr}`, `setpts=N/(${info.fpsText})/TB`],
-  };
   const full = roi[0] === 0 && roi[1] === 0 && roi[2] === info.width && roi[3] === info.height;
-  return readClip(clip, { ...(full ? {} : { roi }), width: width || roi[2] });
+  return readPicked(info, ks, { ...(full ? {} : { roi }), width: width || roi[2] });
 }
 
-/** Writes frames as numbered PNGs in one ffmpeg call; returns their paths in order. */
-function writeFrames(
+// Only --at publishes individual PNGs. A sheet must finish reading its tiles before cleanup.
+async function withFrames<T>(
   f: Frames,
   from: number,
   count: number,
   dir: string,
-  prefix: string,
-): string[] {
-  // Beside the output, so the move below stays on one filesystem (a container's /tmp often is not the project's).
+  consume: (paths: string[], work: string) => T | Promise<T>,
+): Promise<T> {
+  // Stage beside the output so --at can rename files on the same filesystem.
   const work = createStagingDir(dir, ".frames-");
   try {
     const raw = Buffer.concat(
@@ -110,31 +91,31 @@ function writeFrames(
       ],
       raw,
     );
-    return readdirSync(work)
+    const paths = readdirSync(work)
       .sort()
-      .map((name, i) => {
-        const to = join(dir, `${prefix}-${String(i).padStart(2, "0")}.png`);
-        renameSync(join(work, name), to);
-        return to;
-      });
+      .map((name) => join(work, name));
+    return await consume(paths, work);
   } finally {
-    rmSync(work, { recursive: true, force: true });
+    removeTreeBestEffort(work);
   }
 }
 
-async function sheet(
-  paths: string[],
+function sheet(
+  f: Frames,
+  from: number,
   labels: string[],
-  out: string,
-  width: number,
+  out: MeasureOutput,
 ): Promise<string | null> {
-  const { createContactSheet } = await import("../../capture/contactSheet.js");
-  return createContactSheet(paths, out, {
-    cols: Math.min(6, paths.length),
-    maxImages: paths.length,
-    cellWidth: width,
-    labelMode: "custom",
-    labels,
+  return withFrames(f, from, labels.length, dirname(out.path), async (paths, work) => {
+    const { createContactSheet } = await import("../../capture/contactSheet.js");
+    const made = await createContactSheet(paths, join(work, "sheet.jpg"), {
+      cols: Math.min(6, paths.length),
+      maxImages: paths.length,
+      cellWidth: f.w,
+      labelMode: "custom",
+      labels,
+    });
+    return made ? out.publish(made) : null;
   });
 }
 
@@ -215,9 +196,11 @@ export default defineCommand({
           "pass exactly one of --at, --every, --range or --events",
           "npx hyperframes measure frames ref.mp4 --every 1",
         );
+      const planOutput = measureOutputs(String(args.video));
       const { info, roi } = videoAndRoi(args.video, args.roi);
       const dir = outDir(args.out, "measure/frames");
       assertLiteralMediaOutput(dir);
+      const output = (name: string) => planOutput(dir, name);
       const width = num(args.width, "--width", TILE_W);
       const max = num(args.max, "--max", STRIP_MAX);
       const last = info.frames - 1;
@@ -233,8 +216,11 @@ export default defineCommand({
             parseNumbers(args.at, "--at").map((t) => Math.min(last, frameAt(t, info.fps))),
           ),
         ].sort((a, b) => a - b);
+        const targets = ks.map((_, i) => output(`at-${String(i).padStart(2, "0")}.png`));
         const f = framesAt(info, ks, roi, num(args.width, "--width", 0));
-        const paths = writeFrames(f, 0, ks.length, dir, "at");
+        const paths = await withFrames(f, 0, ks.length, dir, (files) =>
+          files.map((file, i) => targets[i]!.publish(file)),
+        );
         return {
           ...head,
           frames: ks.map((k, i) => ({ t: round(k / info.fps, 3), frame: k, path: paths[i] })),
@@ -252,17 +238,19 @@ export default defineCommand({
           ),
         ];
         const f = framesAt(info, ks, roi, width);
+        const targets = Array.from({ length: Math.ceil(ks.length / SHEET_TILES) }, (_, i) =>
+          output(`every-${step}s-${i + 1}.jpg`),
+        );
         const sheets: string[] = [];
-        for (let s = 0; s < ks.length; s += SHEET_TILES) {
+        for (const [index, target] of targets.entries()) {
+          const s = index * SHEET_TILES;
           const part = ks.slice(s, s + SHEET_TILES);
-          const paths = writeFrames(f, s, part.length, dir, `every-${s / SHEET_TILES}`);
           const out = await sheet(
-            paths,
+            f,
+            s,
             part.map((k) => `${round(k / info.fps, 2)}s`),
-            join(dir, `every-${step}s-${s / SHEET_TILES + 1}.jpg`),
-            f.w,
+            target,
           );
-          for (const p of paths) rmSync(p, { force: true });
           if (out) sheets.push(out);
         }
         return { ...head, every_s: step, frames: ks.length, sheets };
@@ -274,14 +262,12 @@ export default defineCommand({
         const k1 = Math.min(last, Math.max(k0, Math.ceil(b * info.fps - 1e-6) - 1));
         const { ks, step } = spread(k0, k1, max);
         const f = framesAt(info, ks, roi, width);
-        const paths = writeFrames(f, 0, ks.length, dir, "range");
         const out = await sheet(
-          paths,
+          f,
+          0,
           ks.map((k) => label(k, info.fps)),
-          join(dir, `range-${a}-${b}s.jpg`),
-          f.w,
+          output(`range-${a}-${b}s.jpg`),
         );
-        for (const p of paths) rmSync(p, { force: true });
         return { ...head, start: a, end: b, frames: ks.length, every_nth_frame: step, strip: out };
       }
 
@@ -311,18 +297,19 @@ export default defineCommand({
           note: "nothing changes on screen: one overview frame is enough (--every)",
         };
       const f = framesAt(info, all, roi, width);
+      const targets = windows.map((wnd, i) =>
+        output(`window-${String(i + 1).padStart(2, "0")}-${wnd.start}s.jpg`),
+      );
       const strips = [];
       for (const [i, wnd] of windows.entries()) {
         const { ks, step } = picks[i]!;
         const from = all.indexOf(ks[0]!);
-        const paths = writeFrames(f, from, ks.length, dir, `w${i + 1}`);
         const out = await sheet(
-          paths,
+          f,
+          from,
           ks.map((k) => label(k, info.fps)),
-          join(dir, `window-${String(i + 1).padStart(2, "0")}-${wnd.start}s.jpg`),
-          f.w,
+          targets[i]!,
         );
-        for (const p of paths) rmSync(p, { force: true });
         strips.push({
           start: wnd.start,
           end: wnd.end,

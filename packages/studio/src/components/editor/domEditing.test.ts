@@ -911,6 +911,38 @@ describe("resolveDomEditSelection", () => {
     expect(buildElementLabel(document.querySelector("div") as HTMLElement)).toBe("Benefit Fresh");
   });
 
+  it.each(["NFC", "NFD"])(
+    "keeps accented words whole in a label from an id or file name (%s)",
+    (form) => {
+      const document = createDocument(`
+      <div id="${"música_fondo".normalize(form)}"></div>
+      <div id="${"señor-ñandú".normalize(form)}"></div>
+      <div data-composition-src="compositions/${"música".normalize(form)}.html"></div>
+    `);
+
+      const labels = Array.from(document.querySelectorAll("div"), (el) =>
+        buildElementLabel(el as HTMLElement),
+      );
+      expect(labels).toEqual(
+        ["Música Fondo", "Señor Ñandú", "Música"].map((label) => label.normalize(form)),
+      );
+    },
+  );
+
+  it("cuts a long text label between graphemes, never inside an emoji", () => {
+    const document = createDocument(`<div>${"a".repeat(38)}🎉🎉 and more text</div>`);
+
+    const label = buildElementLabel(document.querySelector("div") as HTMLElement);
+    expect(label).toBe(`${"a".repeat(38)}🎉…`);
+  });
+
+  it("keeps a text label of exactly 40 graphemes whole", () => {
+    const document = createDocument(`<div>${"👩‍👩‍👧".repeat(40)}</div>`);
+
+    const label = buildElementLabel(document.querySelector("div") as HTMLElement);
+    expect(label).toBe("👩‍👩‍👧".repeat(40));
+  });
+
   it("finds a composition host authored with a ./ path", () => {
     const document = createDocument(`
       <div data-composition-id="scene" data-composition-file="./compositions/scene.html"></div>

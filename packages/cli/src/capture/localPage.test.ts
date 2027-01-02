@@ -300,4 +300,15 @@ describe("captureSiteName", () => {
     expect(captureSiteName(server.url)).toBe("127.0.0.1");
     expect(captureSiteName("https://www.example.com/x")).toBe("example.com");
   });
+
+  it("keeps a page name written in any script", async () => {
+    const page = join(site, "pages", "о компании.html");
+    writeFileSync(page, "<h1>о компании</h1>");
+    const server = await startLocalPageServer(resolveLocalCaptureTarget(page));
+    try {
+      expect(captureSiteName(server.url)).toBe("о-компании");
+    } finally {
+      await server.close();
+    }
+  });
 });

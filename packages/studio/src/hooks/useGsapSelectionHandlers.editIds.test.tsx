@@ -3,9 +3,14 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import type { DomEditSelection } from "../components/editor/domEditingTypes";
+import type { SafeGsapCommitMutation } from "./gsapScriptCommitTypes";
 import { DomEditProvider, useDomEditActionsContext } from "../contexts/DomEditContext";
 import { openStudioEdit, trackedStudioEdit } from "../utils/studioPendingEdits";
-import { claimIdsSeenByEarlyFlush, UUID_PATTERN } from "../utils/trackedClaim.testUtils";
+import {
+  claimIdsSeenByEarlyFlush,
+  claimSeenByFlushAtStart,
+  UUID_PATTERN,
+} from "../utils/trackedClaim.testUtils";
 import { useGsapKeyframeOps } from "./useGsapKeyframeOps";
 import { useGsapPropertyDebounce } from "./useGsapPropertyDebounce";
 import { useGsapSelectionHandlers } from "./useGsapSelectionHandlers";
@@ -138,3 +143,42 @@ it.each([
     expect(flushed).toEqual(claimed);
   },
 );
+
+it("saves a GSAP property drag once, under the id a flush started right after it names and waits on", async () => {
+  const claims: string[][] = [];
+  let root!: ReturnType<typeof createRoot>;
+  const { claimed, flushed, flushWaitedForClaim } = await claimSeenByFlushAtStart(
+    async (recordEdit) => {
+      const commit: SafeGsapCommitMutation = async () => {
+        const editIds = openStudioEdit((ids) => ids);
+        claims.push(editIds);
+        return recordEdit({ label: "Edit GSAP x", files: {}, editIds });
+      };
+      let actions!: ReturnType<typeof useDomEditActionsContext>;
+      function Canvas() {
+        actions = useDomEditActionsContext();
+        return null;
+      }
+      function Harness() {
+        const ops = useGsapPropertyDebounce(commit, undefined);
+        const value = {
+          handleGsapUpdateProperty: (animId: string, prop: string, next: number) =>
+            ops.updateGsapProperty(selection, animId, prop, next),
+        } as unknown as Parameters<typeof DomEditProvider>[0]["value"];
+        return (
+          <DomEditProvider value={value}>
+            <Canvas />
+          </DomEditProvider>
+        );
+      }
+      root = createRoot(document.createElement("div"));
+      act(() => root.render(<Harness />));
+      actions.handleGsapUpdateProperty("tw-1", "x", 4);
+      actions.handleGsapUpdateProperty("tw-1", "x", 5);
+    },
+  );
+  act(() => root.unmount());
+  expect(claims).toEqual([claimed]);
+  expect(flushed).toContain(claimed?.[0]);
+  expect(flushWaitedForClaim).toBe(true);
+});

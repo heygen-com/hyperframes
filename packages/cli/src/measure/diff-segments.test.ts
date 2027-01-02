@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   clipFolder,
   diffVerdicts,
@@ -7,7 +7,45 @@ import {
   noTools,
   REF_ARGS,
 } from "./diff.test-helpers.js";
+import type { Frames } from "./media.js";
 import { parseSegments } from "./segments.js";
+
+// Each clip is written once. Reuse identical fixture reads, giving each comparison a private copy.
+function reuse<Args extends unknown[], T>(read: (...args: Args) => T, copy: (value: T) => T) {
+  const results = new Map<string, T>();
+  return (...args: Args) => {
+    const key = JSON.stringify(args);
+    if (!results.has(key)) {
+      const result = read(...args);
+      results.set(key, result);
+      // A failed face read belongs to this test alone. Its caller still receives the rejection.
+      if (result instanceof Promise) void result.catch(() => results.delete(key));
+    }
+    return copy(results.get(key)!);
+  };
+}
+
+vi.mock("./media.js", async (importOriginal) => {
+  const media = await importOriginal<typeof import("./media.js")>();
+  const copyFrames = (data: Frames) => ({
+    ...data,
+    frames: data.frames.map((frame) => Buffer.from(frame)),
+  });
+  return {
+    ...media,
+    probeVideo: reuse(media.probeVideo, structuredClone),
+    decode: reuse(media.decode, copyFrames),
+    readClip: reuse(media.readClip, copyFrames),
+  };
+});
+
+vi.mock("./face.js", async (importOriginal) => {
+  const face = await importOriginal<typeof import("./face.js")>();
+  return {
+    ...face,
+    faceBoxes: reuse(face.faceBoxes, async (boxes) => structuredClone(await boxes)),
+  };
+});
 
 const { dir, clip } = clipFolder("hf-diff-seg-test-");
 
@@ -31,7 +69,8 @@ describe.skipIf(noTools)("diffVideos with segments", () => {
   const rebuiltMd = "## S01 · 0–3 s · Board over a presenter\nPixels: rebuilt\n";
   const rebuiltRegenMd = `${rebuiltMd}Regenerated: 0, 0.5, 1, 0.5\n`;
 
-  it("judges a rebuilt segment's regenerated region by motion and look, the rest by SSIM", async () => {
+  // One segment comparison a test, so none nears the per-test limit on a busy runner.
+  it("fails a rebuilt segment whose region differs and is not named as regenerated", async () => {
     const plain = await diffVerdicts({
       reference: ref,
       yours: mixed,
@@ -39,6 +78,9 @@ describe.skipIf(noTools)("diffVideos with segments", () => {
       outDir: join(dir, "mixed-plain"),
     });
     expect(plain.segments?.[0]?.pass).toBe(false);
+  });
+
+  it("judges a rebuilt segment's regenerated region by motion and look, the rest by SSIM", async () => {
     const r = await diffVerdicts({
       reference: ref,
       yours: mixed,
@@ -62,19 +104,30 @@ describe.skipIf(noTools)("diffVideos with segments", () => {
     expect(bad.segments?.[0]?.pass).toBe(false);
   });
 
-  // A label (three white strokes) over a soft bottom half, a regenerated person (here 5 frames late); yours
-  // draws it 24 px off. Two tests of two comparisons each, so neither nears the per-test limit on a busy runner.
+  // The last second has enough background motion to expose ink picked up from the presenter.
+  // The presenter is five frames late. The misplaced label is 24 px off.
   const strokes = (x0: number) =>
     [0, 14, 28].map((x) => `drawbox=x=${x0 + x}:y=110:w=6:h=24:color=white:t=fill`).join(",");
   const soft = (delay: number) =>
     `[0]split[a][b];[b]crop=320:90:0:90,gblur=sigma=10,hue=s=0.4,tpad=start=${delay}:start_mode=clone[f];[a][f]overlay=0:90:shortest=1`;
+  const labelSeconds = "1";
   const labelled = (name: string, delay: number, x0: number) =>
-    noTools ? "" : clip(name, [...["-i", ref, "-filter_complex"], `${soft(delay)},${strokes(x0)}`]);
+    noTools
+      ? ""
+      : clip(name, [
+          "-i",
+          ref,
+          "-filter_complex",
+          `${soft(delay)},${strokes(x0)}`,
+          "-ss",
+          "2",
+          "-t",
+          labelSeconds,
+        ]);
   const base = labelled("label-ref.mp4", 0, 120);
   const right = labelled("label-right.mp4", 5, 120);
   const off = labelled("label-off.mp4", 5, 144);
-  const md =
-    "## S01 · 0–3 s · Label over a presenter\nPixels: rebuilt\nRegenerated: 0, 90, 320, 90\n";
+  const md = `## S01 · 0–${labelSeconds} s · Label over a presenter\nPixels: rebuilt\nRegenerated: 0, 90, 320, 90\n`;
   const judge = (yours: string, text: string, name: string) =>
     diffVerdicts({
       reference: base,
@@ -83,19 +136,25 @@ describe.skipIf(noTools)("diffVideos with segments", () => {
       outDir: join(dir, name),
     });
 
-  it("hides a drawn element in a regenerated region without a Drawn line, and flags a box over the whole frame", async () => {
+  it("hides a drawn element in a regenerated region without a Drawn line", async () => {
     expect((await judge(off, md, "drawn-hidden")).segments?.[0]?.pass).toBe(true);
+  });
+
+  it("warns when a regenerated region covers the whole frame", async () => {
     const whole = await judge(right, md.replace("0, 90, 320, 90", "0, 0, 320, 180"), "drawn-whole");
     expect(whole.warnings.some((w) => w.includes("covers the whole frame"))).toBe(true);
   });
 
-  it("judges each drawn element inside a regenerated region by itself, not by what is behind it", async () => {
+  it("passes a drawn element inside a regenerated region by itself, not by what is behind it", async () => {
     const drawn = `${md}Drawn: 118, 108, 42, 28\n`;
     const good = (await judge(right, drawn, "drawn-right")).segments![0]!;
     expect(good.pass).toBe(true);
     expect(good.drawn?.[0]).toMatchObject({ id: "S01.D1", box: [118, 108, 42, 28], pass: true });
     expect(good.scored).toContain("1 drawn elements, each scored by itself");
-    const bad = await judge(off, drawn, "drawn-off");
+  });
+
+  it("fails a drawn element that is out of place inside a regenerated region", async () => {
+    const bad = await judge(off, `${md}Drawn: 118, 108, 42, 28\n`, "drawn-off");
     expect(bad.segments?.[0]?.pass).toBe(false);
     expect(bad.segments?.[0]?.drawn?.[0]?.pass).toBe(false);
   });

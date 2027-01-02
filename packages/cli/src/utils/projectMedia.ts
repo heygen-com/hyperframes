@@ -19,9 +19,12 @@ export interface ProjectMedia {
   html: string;
 }
 
-export async function collectProjectMedia(projectDir: string): Promise<ProjectMedia> {
+export async function collectProjectMedia(
+  projectDir: string,
+  entryFile?: string,
+): Promise<ProjectMedia> {
   const { bundleToSingleHtml } = await import("@hyperframes/core/compiler");
-  const html = await bundleToSingleHtml(projectDir);
+  const html = await bundleToSingleHtml(projectDir, { entryFile });
   const producer = (await loadProducer()) as {
     collectRenderMedia?: (source: string) => Omit<ProjectMedia, "html">;
   };

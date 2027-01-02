@@ -19,6 +19,9 @@ import { parse } from "yaml";
 
 const workflow = readFileSync(new URL("../.github/workflows/publish.yml", import.meta.url), "utf8");
 const config = parse(workflow);
+const lambdaImage = parse(
+  readFileSync(new URL("../.github/workflows/lambda-arm64-image.yml", import.meta.url), "utf8"),
+);
 const publish = config.jobs.publish;
 const pack = config.jobs.pack;
 const checkout = publish.steps.find((step) => step.uses?.startsWith("actions/checkout@"));
@@ -65,12 +68,14 @@ test("stable publishing has one reviewed immutable event path", () => {
   assert.equal(checkout.with.ref, "${{ env.EXPECTED_RELEASE_SHA }}");
 });
 
-test("a release run waits behind another run of the same release, never behind main", () => {
+test("stable publishes share a queue while prereleases keep their version groups", () => {
   // A ref-wide group on main lets any later push cancel a release run that is still pending.
   assert.equal(config.concurrency, undefined);
   assert.deepEqual(publish.concurrency, {
-    group: "publish-${{ needs.release-source.outputs.version }}",
+    group:
+      "publish-${{ needs.release-source.outputs.source == 'release-pr' && 'latest' || needs.release-source.outputs.version }}",
     "cancel-in-progress": false,
+    queue: "max",
   });
 });
 
@@ -611,6 +616,37 @@ test("the Lambda handler zip is built apart from the release credentials", () =>
   assert.ok(pack.needs.includes("lambda-handler-zip"));
 });
 
+test("only pack builds the whole workspace before release", () => {
+  const { scripts } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+  assert.deepEqual(scripts["build:lambda-handler"].split(" && "), [
+    "bun run build:core",
+    "bun run --cwd packages/producer build:hf-early-stub",
+    "bun run build:hyperframes-runtime:modular",
+  ]);
+
+  const zip = parse(
+    readFileSync(new URL("../.github/workflows/lambda-handler-zip.yml", import.meta.url), "utf8"),
+  );
+  const handlers = [
+    config.jobs["lambda-handler-zip"],
+    zip.jobs["handler-zip"],
+    lambdaImage.jobs["handler-zip"],
+  ];
+  const commands = (job) =>
+    job.steps
+      .flatMap((step) => (step.run ?? "").split("\n"))
+      .filter((line) => line.startsWith("bun "));
+  const install = "bun install --frozen-lockfile";
+  for (const handler of handlers) {
+    assert.deepEqual(commands(handler), [
+      install,
+      "bun run build:lambda-handler",
+      "bun run --cwd packages/aws-lambda build:zip",
+    ]);
+  }
+  assert.deepEqual(commands(pack).slice(0, 2), [install, "bun run build"]);
+});
+
 test("the Lambda handler zip is pinned before packing and attached before npm publish", () => {
   const indexIn = (job, name) => {
     const at = job.steps.findIndex((step) => step.name === name);
@@ -691,6 +727,16 @@ const stepOf = (job, name) => {
 };
 
 function runStep(step, { cwd, env = {}, path = process.env.PATH }) {
+  if (step.name === "Publish packages" && env.DIST_TAG === "latest") {
+    const preflight = stepOf(publish, "Check npm latest before creating a release");
+    assert.ok(publish.steps.indexOf(preflight) < publish.steps.indexOf(createReleaseTag));
+    assert.equal(preflight.if, "steps.version.outputs.dist_tag == 'latest'");
+    assert.equal(preflight.env.VERSION, "${{ steps.version.outputs.version }}");
+    assert.equal(preflight["working-directory"], "${{ runner.temp }}");
+    env = { ...env, RUNNER_TEMP: cwd };
+    const result = runStep(preflight, { cwd, env, path });
+    if (result.status !== 0) return result;
+  }
   return spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", step.run], {
     cwd,
     encoding: "utf8",
@@ -1087,7 +1133,13 @@ test("an upload npm accepted but never kept is sent once more, and one it holds 
   const step = stepOf(publish, "Publish packages");
   // The fake npm keeps an upload only when KEEPS_PUBLISH names its number (1 = the first), then serves it from the
   // SERVES_AFTER-th view after that; a publish over a kept version is refused as npm does, as staged when STAGED is 1.
-  const run = ({ keepsPublish, servesAfter, staged = false, waitSeconds = "5" }) => {
+  const run = ({
+    keepsPublish,
+    servesAfter,
+    staged = false,
+    stable = false,
+    waitSeconds = "5",
+  }) => {
     const temp = mkdtempSync(join(tmpdir(), "hyperframes-publish-resend-"));
     try {
       const bin = join(temp, "bin");
@@ -1098,6 +1150,10 @@ test("an upload npm accepted but never kept is sent once more, and one it holds 
       writeFileSync(
         join(bin, "npm"),
         `#!/bin/sh
+if [ "$3" = dist-tags.latest ]; then
+  if grep -q "^npm publish" "${log}"; then echo 1.2.4; else echo 1.2.2; fi
+  exit 0
+fi
 echo "npm $1 $2" >> "${log}"
 if [ "$1" = publish ]; then
   [ -f "${kept}" ] && [ "$STAGED" = 1 ] && { echo "npm error 409 Conflict - Cannot publish over previously staged version" >&2; exit 1; }
@@ -1111,7 +1167,10 @@ echo "$INTEGRITY"
 `,
       );
       chmodSync(join(bin, "npm"), 0o755);
-      packTarball(temp, "core.tgz", { name: "@hyperframes/core", version: "1.2.3-alpha.1" });
+      packTarball(temp, "core.tgz", {
+        name: "@hyperframes/core",
+        version: stable ? "1.2.3" : "1.2.3-alpha.1",
+      });
       writeFileSync(
         join(temp, "publish-order.tsv"),
         `@hyperframes/core\t${join(temp, "core.tgz")}\n`,
@@ -1123,8 +1182,8 @@ echo "$INTEGRITY"
         cwd: temp,
         path: `${bin}:${process.env.PATH}`,
         env: {
-          VERSION: "1.2.3-alpha.1",
-          DIST_TAG: "alpha",
+          VERSION: stable ? "1.2.3" : "1.2.3-alpha.1",
+          DIST_TAG: stable ? "latest" : "alpha",
           NODE_AUTH_TOKEN: "",
           PUBLISH_POLL_SECONDS: "0",
           PUBLISH_RESEND_SECONDS: "0",
@@ -1142,6 +1201,10 @@ echo "$INTEGRITY"
     }
   };
 
+  const newer = run({ keepsPublish: 2, servesAfter: 1, stable: true });
+  assert.equal(newer.status, 1);
+  assert.equal(newer.publishes, 1);
+  assert.match(newer.stdout, /Refusing to move/);
   // fails without the fix: the dropped upload was waited on for the whole window and the release failed.
   const dropped = run({ keepsPublish: 2, servesAfter: 1 });
   assert.equal(dropped.status, 0, dropped.stdout + dropped.stderr);
@@ -1270,6 +1333,22 @@ function runPublishWaves(packages, env = {}) {
       join(bin, "npm"),
       `#!/bin/sh
 if [ "$1" = view ]; then
+  if [ "$3" = dist-tags.latest ]; then
+    name=$2
+    while [ "$#" -gt 1 ] && [ "$1" != --cache ]; do shift; done
+    [ "$1" = --cache ] && [ -d "$2" ] && mkdir "$2/seen" || exit 1
+    echo read >> "${log}.reads"
+    [ "$(grep -c read "${log}.reads")" -gt "\${READS_LOST:-0}" ] || { echo "npm error code \${READ_ERROR:-E503}" >&2; exit 1; }
+    [ "$LATEST" != never ] || { echo "npm error code E404" >&2; exit 1; }
+    if [ "$name" = "@hyperframes/first" ]; then echo 0.10.8; exit 0; fi
+    [ "$name" = "@hyperframes/core" ] && [ -n "$LATEST" ] || exit 1
+    if [ -s "${log}" ] && [ -n "$LATEST_AFTER" ]; then
+      echo "$LATEST_AFTER"
+    else
+      echo "$LATEST"
+    fi
+    exit 0
+  fi
   served="${log}.served.$(echo "$2" | sed 's|^@hyperframes/||; s|@[^@]*$||')"
   [ -f "$served" ] && cat "$served"
   exit $?
@@ -1287,7 +1366,7 @@ echo "end $name" >> "${log}"
     chmodSync(join(bin, "npm"), 0o755);
     const order = Object.entries(packages).map(([name, fields]) => {
       const file = `${name.replace(/^@hyperframes\//, "")}.tgz`;
-      packTarball(temp, file, { name, version: "1.2.3-alpha.1", ...fields });
+      packTarball(temp, file, { name, version: env.VERSION ?? "1.2.3-alpha.1", ...fields });
       return `${name}\t${join(temp, file)}\n`;
     });
     writeFileSync(join(temp, "publish-order.tsv"), order.join(""));
@@ -1298,6 +1377,7 @@ echo "end $name" >> "${log}"
         VERSION: "1.2.3-alpha.1",
         DIST_TAG: "alpha",
         NODE_AUTH_TOKEN: "",
+        NPM_READ_RETRY_SECONDS: "0",
         PUBLISH_RETRY_SECONDS: "0",
         ...env,
       },
@@ -1313,6 +1393,62 @@ echo "end $name" >> "${log}"
     rmSync(temp, { recursive: true, force: true });
   }
 }
+
+test("a delayed stable publish cannot move latest back, even by one patch", () => {
+  const publishStable = (LATEST) =>
+    runPublishWaves({ "@hyperframes/core": {} }, { VERSION: "0.10.9", DIST_TAG: "latest", LATEST });
+  const mixed = runPublishWaves(
+    { "@hyperframes/first": {}, "@hyperframes/core": {} },
+    { VERSION: "0.10.9", DIST_TAG: "latest", LATEST: "0.10.10" },
+  );
+  assert.equal(mixed.status, 1);
+  assert.deepEqual(mixed.events, []);
+  for (const latest of ["0.10.10", "0.11.0", "1.0.0", "unknown", ""]) {
+    const run = publishStable(latest);
+    assert.notEqual(run.status, 0, latest);
+    assert.deepEqual(run.events, [], latest);
+  }
+  for (const latest of ["0.9.99", "0.10.9"]) {
+    const run = publishStable(latest);
+    assert.equal(run.status, 0, run.stdout + run.stderr);
+    assert.deepEqual(run.events, ["start core", "end core"]);
+  }
+});
+
+test("a stable publish reads latest three times before it gives up, and lets a new package through", () => {
+  const publish = (env) =>
+    runPublishWaves({ "@hyperframes/core": {} }, { VERSION: "0.10.9", DIST_TAG: "latest", ...env });
+  const lostTwice = publish({ LATEST: "0.10.8", READS_LOST: "2" });
+  assert.equal(lostTwice.status, 0, lostTwice.stdout + lostTwice.stderr);
+  assert.deepEqual(lostTwice.events, ["start core", "end core"]);
+  const down = publish({ LATEST: "0.10.8", READS_LOST: "99" });
+  assert.equal(down.status, 1);
+  assert.deepEqual(down.events, []);
+  assert.match(down.stdout, /E503[^]*Cannot verify @hyperframes\/core@latest/);
+  const strayMissing = publish({ LATEST: "0.10.10", READS_LOST: "2", READ_ERROR: "E404" });
+  assert.equal(strayMissing.status, 1);
+  assert.deepEqual(strayMissing.events, []);
+  assert.match(strayMissing.stdout, /Refusing to move @hyperframes\/core@latest from 0\.10\.10/);
+  const added = publish({ LATEST: "never" });
+  assert.equal(added.status, 0, added.stdout + added.stderr);
+  assert.deepEqual(added.events, ["start core", "end core"]);
+});
+
+test("a newer latest stops the retry and the next dependency wave", () => {
+  const run = runPublishWaves(
+    { "@hyperframes/core": {}, "@hyperframes/first": { dependencies: deps("@hyperframes/core") } },
+    {
+      VERSION: "0.10.9",
+      DIST_TAG: "latest",
+      LATEST: "0.10.8",
+      LATEST_AFTER: "0.10.10",
+      FAIL: "core",
+    },
+  );
+  assert.notEqual(run.status, 0);
+  assert.deepEqual(run.events, ["start core", "end core"]);
+  assert.match(run.stdout, /Refusing to move @hyperframes\/core@latest/);
+});
 
 test("a package uploads only after the packages it depends on, and the rest upload together", () => {
   // fails without the fix: packages uploaded one at a time in list order, which can put a dependent first.
@@ -1434,6 +1570,162 @@ const pin = readFileSync(
 const digestCheck = (steps) =>
   steps.findIndex((step) => step.name === "Check the tarball against its committed digest");
 
+test("only an identical FFmpeg build from a successful main release is reused", () => {
+  const job = config.jobs["lambda-arm64-ffmpeg"];
+  const lookup = stepOf(job, "Find a verified FFmpeg build");
+  const temp = mkdtempSync(join(tmpdir(), "hyperframes-media-"));
+  try {
+    const output = join(temp, "outputs");
+    const name =
+      "hf-media-linux-aarch64-" +
+      ["image", "hf-media-linux-aarch64.sha256"]
+        .map((file) => git(process.cwd(), "rev-parse", "HEAD:packages/aws-lambda/" + file))
+        .join("-");
+    const artifact = { id: 17, name, expired: false, workflow_run: { id: 23 } };
+    const run = {
+      id: 23,
+      event: "push",
+      path: ".github/workflows/publish.yml",
+      head_branch: "main",
+      conclusion: "success",
+      head_repository: { full_name: "owner/repo" },
+    };
+    writeFileSync(
+      join(temp, "gh"),
+      `#!/bin/bash
+case "$2" in
+  "repos/owner/repo/actions/artifacts?name=$EXPECTED") echo "$LIST" ;;
+  repos/owner/repo/actions/runs/23) echo "$RUN" ;;
+  repos/owner/repo/actions/runs/24) echo "$RUN" | jq '.id=24' ;;
+  repos/owner/repo/actions/runs/25) echo "$RUN" | jq '.id=25 | .conclusion="failure"' ;;
+  *) exit 1 ;;
+esac
+`,
+      { mode: 0o755 },
+    );
+    const find = (artifacts, producer = run) => {
+      writeFileSync(output, "");
+      const result = runStep(lookup, {
+        cwd: process.cwd(),
+        path: temp + ":" + process.env.PATH,
+        env: {
+          GITHUB_REPOSITORY: "owner/repo",
+          GITHUB_OUTPUT: output,
+          RUNNER_TEMP: temp,
+          GITHUB_RUN_ID: "24",
+          EXPECTED: name,
+          LIST: JSON.stringify({ artifacts }),
+          RUN: JSON.stringify(producer),
+        },
+      });
+      assert.equal(result.status, 0, result.stderr);
+      return readFileSync(output, "utf8");
+    };
+    assert.equal(find([artifact]), "name=" + name + "\nartifact=17\nrun=23\n");
+    assert.equal(
+      find([{ ...artifact, id: 18, workflow_run: { id: 25 } }, artifact]),
+      find([artifact]),
+    );
+    for (const artifacts of [
+      [],
+      [{ ...artifact, expired: true }],
+      [{ ...artifact, name: name + "old" }],
+      [{ ...artifact, workflow_run: { id: 24 } }],
+    ]) {
+      assert.equal(find(artifacts), "name=" + name + "\n");
+    }
+    for (const change of [
+      { event: "pull_request" },
+      { head_branch: "next" },
+      { path: "other.yml" },
+      { conclusion: "failure" },
+      { head_repository: { full_name: "other/repo" } },
+    ]) {
+      assert.equal(find([artifact], { ...run, ...change }), "name=" + name + "\n");
+    }
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+test("the restored FFmpeg archive is checked before extracting and testing it on ARM", () => {
+  const job = config.jobs["lambda-arm64-ffmpeg"];
+  const restore = stepOf(job, "Restore FFmpeg by artifact ID");
+  const build = stepOf(job, "Build FFmpeg on a miss");
+  const check = stepOf(job, "Recheck restored FFmpeg on ARM");
+  const upload = job.steps.find((step) => step.uses?.startsWith("actions/upload-artifact@"));
+  assert.deepEqual(job.permissions, { contents: "read", actions: "read" });
+  assert.equal(restore.with["artifact-ids"], "${{ steps.media.outputs.artifact }}");
+  assert.equal(restore.with["run-id"], "${{ steps.media.outputs.run }}");
+  assert.equal(restore.if, "steps.media.outputs.artifact != ''");
+  assert.equal(check.if, restore.if);
+  assert.equal(build.if, "steps.media.outputs.artifact == ''");
+  assert.match(build.run, /--target artifact/);
+  assert.ok(job.steps.indexOf(restore) < digestCheck(job.steps));
+  assert.ok(job.steps.indexOf(build) < digestCheck(job.steps));
+  assert.ok(digestCheck(job.steps) < job.steps.indexOf(check));
+  assert.ok(job.steps.indexOf(check) < job.steps.indexOf(upload));
+  assert.equal(job.outputs.name, "${{ steps.media.outputs.name }}");
+  assert.equal(upload.with.name, job.outputs.name);
+  const image = config.jobs["lambda-video-image"];
+  assert.ok(
+    image.steps.some((s) => s.with?.name === "${{ needs.lambda-arm64-ffmpeg.outputs.name }}"),
+  );
+  const temp = mkdtempSync(join(tmpdir(), "hyperframes-media-pin-"));
+  try {
+    const out = join(temp, "out");
+    mkdirSync(out);
+    mkdirSync(join(temp, "packages/aws-lambda"), { recursive: true });
+    writeFileSync(join(temp, "packages/aws-lambda/hf-media-linux-aarch64.sha256"), pin);
+    writeFileSync(join(out, "hf-media-linux-aarch64.tar.gz"), "wrong bytes");
+    const bad = runStep(job.steps[digestCheck(job.steps)], { cwd: out });
+    assert.notEqual(bad.status, 0);
+    assert.match(bad.stdout, /FAILED/);
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+test("a failed ARM codec check fails the restore", () => {
+  const job = config.jobs["lambda-arm64-ffmpeg"];
+  const check = stepOf(job, "Recheck restored FFmpeg on ARM");
+  const image = parse(
+    readFileSync(new URL("../.github/workflows/lambda-arm64-image.yml", import.meta.url), "utf8"),
+  );
+  assert.equal(check.run, "bash packages/aws-lambda/image/recheck-ffmpeg.sh");
+  assert.ok(image.jobs.ffmpeg.steps.some((step) => step.run === check.run));
+  const temp = mkdtempSync(join(tmpdir(), "hyperframes-media-check-"));
+  try {
+    mkdirSync(join(temp, "out"));
+    mkdirSync(join(temp, "hf-media"));
+    writeFileSync(join(temp, "hf-media/marker"), "verified");
+    execFileSync("tar", ["-czf", "out/hf-media-linux-aarch64.tar.gz", "hf-media"], { cwd: temp });
+    const folder = "packages/aws-lambda/image";
+    mkdirSync(join(temp, folder), { recursive: true });
+    copyFileSync(join(folder, "recheck-ffmpeg.sh"), join(temp, folder, "recheck-ffmpeg.sh"));
+    writeFileSync(
+      join(temp, "docker"),
+      `#!/bin/bash
+set -eu
+[[ " $* " == *" --platform linux/arm64 "* && " $* " == *" --no-cache "* ]]
+[[ " $* " == *" --target check "* ]]
+for option in "$@"; do
+  if [[ "$option" == build=* ]]; then
+    test -f "\${option#build=}/opt/hf-media/marker"
+    exit 42
+  fi
+done
+exit 1
+`,
+      { mode: 0o755 },
+    );
+    const result = runStep(check, { cwd: temp, path: temp + ":" + process.env.PATH });
+    assert.equal(result.status, 42, result.stderr);
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
+});
+
 test("the Lambda ffmpeg ships only when it matches its committed digest", () => {
   assert.match(pin, /^[0-9a-f]{64} {2}hf-media-linux-aarch64\.tar\.gz\n$/);
   const steps = config.jobs["lambda-arm64-ffmpeg"].steps;
@@ -1449,15 +1741,12 @@ test("the Lambda ffmpeg ships only when it matches its committed digest", () => 
     /sha256sum --strict -c \.\.\/packages\/aws-lambda\/hf-media-linux-aarch64\.sha256$/,
   );
 
-  const image = parse(
-    readFileSync(new URL("../.github/workflows/lambda-arm64-image.yml", import.meta.url), "utf8"),
-  );
   assert.ok(
-    digestCheck(image.jobs.ffmpeg.steps) > 0,
+    digestCheck(lambdaImage.jobs.ffmpeg.steps) > 0,
     "a pull request that changes the build must update the digest",
   );
   assert.ok(
-    image.on.pull_request.paths.includes("packages/aws-lambda/hf-media-linux-aarch64.sha256"),
+    lambdaImage.on.pull_request.paths.includes("packages/aws-lambda/hf-media-linux-aarch64.sha256"),
   );
 });
 

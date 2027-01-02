@@ -1,3 +1,4 @@
+import { woff2Fixture } from "./woff2.test-helpers.js";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,7 +10,7 @@ import {
   injectDeterministicFontFaces,
 } from "./deterministicFonts.js";
 
-const FAKE_WOFF2 = new Uint8Array([0x77, 0x4f, 0x46, 0x32, 0x00, 0x01, 0x00, 0x00]);
+const FAKE_WOFF2 = woff2Fixture();
 const SILENT_LOG = { info: () => {}, warn: () => {} };
 
 function makeCjkMockFetch(requestedFamilies: string[]): typeof fetch {

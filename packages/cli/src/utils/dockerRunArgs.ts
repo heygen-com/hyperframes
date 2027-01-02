@@ -17,6 +17,7 @@ export interface DockerRunArgsInput {
   outputDir: string;
   /** Filename within `outputDir` (joined to /output inside the container). */
   outputFilename: string;
+  reservedOutputIndexes?: readonly number[];
   hostStdoutIsTty?: boolean;
   /**
    * Docker `--platform` value (`linux/amd64` or `linux/arm64`). When omitted,
@@ -147,6 +148,11 @@ export function buildDockerRunArgs(input: DockerRunArgsInput): string[] {
     `${projectDir}:/project:ro`,
     "-v",
     `${outputDir}:/output`,
+    "-e",
+    "HYPERFRAMES_DOCKER_OUTPUT_INDEX=1",
+    ...(input.reservedOutputIndexes?.length
+      ? ["-e", `HYPERFRAMES_DOCKER_RESERVED_INDEXES=${input.reservedOutputIndexes.join(",")}`]
+      : []),
     // Keep debug artifacts on the mounted host output path. The producer roots
     // `.debug` at dirname(PRODUCER_RENDERS_DIR), so `/output/renders` maps to
     // `/output/.debug/<job id>` instead of a disposable container path.

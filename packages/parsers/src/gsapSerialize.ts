@@ -276,6 +276,11 @@ export interface SplitAnimationsResult {
 
 // ── Serialization ───────────────────────────────────────────────────────────
 
+interface MediaSyncOptions {
+  includeMediaSync?: boolean;
+  mediaElementLeadSeconds?: number;
+}
+
 /**
  * Construct executable JavaScript from trusted composition-author inputs.
  * __raw: values, preamble, postamble, and timelineVar are code-bearing inputs
@@ -285,12 +290,32 @@ export interface SplitAnimationsResult {
 export function serializeGsapAnimations(
   animations: GsapAnimation[],
   timelineVar = "tl",
-  options?: {
-    includeMediaSync?: boolean;
-    mediaElementLeadSeconds?: number;
-    preamble?: string;
-    postamble?: string;
-  },
+  options?: MediaSyncOptions & { preamble?: string; postamble?: string },
+): string {
+  const preamble = options?.preamble || `const ${timelineVar} = gsap.timeline({ paused: true });`;
+  const postamble = options?.postamble ? `\n    ${options.postamble}` : "";
+
+  return `
+    ${preamble}
+${serializeTimelineBody(animations, timelineVar, options)}${postamble}
+  `;
+}
+
+/** The same script on a plain `tl` timeline, with no way to pass in a preamble, a postamble or another name. */
+export function serializeTimelineScript(
+  animations: GsapAnimation[],
+  options?: MediaSyncOptions,
+): string {
+  return `
+    const tl = gsap.timeline({ paused: true });
+${serializeTimelineBody(animations, "tl", options)}
+  `;
+}
+
+function serializeTimelineBody(
+  animations: GsapAnimation[],
+  timelineVar: string,
+  options?: MediaSyncOptions,
 ): string {
   const sorted = [...animations].sort((a, b) => {
     const aNum =
@@ -340,9 +365,16 @@ export function serializeGsapAnimations(
       const time = ${timelineVar}.time();
       document.querySelectorAll("video[data-start], audio[data-start]").forEach(function(media) {
         const start = parseFloat(media.dataset.start);
-        const end = parseFloat(media.dataset.end) || Infinity;
-        const mediaTime = time - start;
+        const parsedEnd = parseFloat(media.dataset.end);
+        const duration = parseFloat(media.dataset.duration);
+        const end = Number.isFinite(parsedEnd)
+          ? parsedEnd
+          : Number.isFinite(duration)
+            ? start + duration
+            : Infinity;
         if (time >= start && time < end) {
+          const offset = Number(media.dataset.mediaStart);
+          const mediaTime = time - start + (Number.isFinite(offset) && offset > 0 ? offset : 0);
           if (Math.abs(media.currentTime - mediaTime) > 0.1) {
             media.currentTime = mediaTime + ${Number(options.mediaElementLeadSeconds ?? 0)};
           }
@@ -356,13 +388,7 @@ export function serializeGsapAnimations(
     });`;
   }
 
-  const preamble = options?.preamble || `const ${timelineVar} = gsap.timeline({ paused: true });`;
-  const postamble = options?.postamble ? `\n    ${options.postamble}` : "";
-
-  return `
-    ${preamble}
-${lines.join("\n")}${mediaSync}${postamble}
-  `;
+  return `${lines.join("\n")}${mediaSync}`;
 }
 
 /** `JSON.stringify` whose output cannot end, or open a comment in, the inline script it lands in. */
@@ -729,10 +755,12 @@ export function buildMotionPathObjectCode(config: {
   waypoints: Array<{ x: number; y: number }>;
   segments: ArcPathSegment[];
   autoRotate: boolean | number;
+  otherSettings?: string[];
 }): string {
   assertMotionPathNumbers(config);
-  const { waypoints, segments, autoRotate } = config;
+  const { waypoints, segments, autoRotate, otherSettings = [] } = config;
   const arSuffix = autoRotateSuffix(autoRotate);
+  const kept = otherSettings.map((setting) => `${setting}, `).join("");
   // GSAP's simple `path` array supports only ONE scalar `curviness` for the whole
   // path, so per-segment curviness can only be expressed in the cubic form (each
   // segment's curviness baked into its control points). Emit cubic when segments
@@ -745,12 +773,12 @@ export function buildMotionPathObjectCode(config: {
   );
   if ((hasExplicitCp || curvinessVaries) && waypoints.length >= 2) {
     const pathStr = buildCubicPathEntries(waypoints, segments).join(", ");
-    return `{ path: [${pathStr}], type: "cubic"${arSuffix} }`;
+    return `{ ${kept}path: [${pathStr}], type: "cubic"${arSuffix} }`;
   }
   const pathEntries = waypoints.map((wp) => `{x: ${wp.x}, y: ${wp.y}}`);
   const curviness = segments[0]?.curviness ?? 1;
   const curvPart = curviness !== 1 ? `, curviness: ${curviness}` : "";
-  return `{ path: [${pathEntries.join(", ")}]${curvPart}${arSuffix} }`;
+  return `{ ${kept}path: [${pathEntries.join(", ")}]${curvPart}${arSuffix} }`;
 }
 
 export const STUDIO_HOLD_MARKER = "hf-hold";

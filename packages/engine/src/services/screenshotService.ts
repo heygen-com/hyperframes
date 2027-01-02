@@ -180,6 +180,20 @@ export function forgetBeginFrameCapture(page: Page): void {
 
 const PENDING_FRAME_RETRIES = 5;
 
+function isPendingFrame(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return message.includes("Another frame is pending");
+}
+
+export function beginFrameRetryDelayMs(
+  error: unknown,
+  attempt: number,
+  otherDelayMs?: number,
+): number | undefined {
+  if (attempt >= PENDING_FRAME_RETRIES) return undefined;
+  return isPendingFrame(error) ? 50 * 2 ** attempt : otherDelayMs;
+}
+
 async function sendBeginFrame(
   client: import("puppeteer-core").CDPSession,
   params: Parameters<typeof client.send<"HeadlessExperimental.beginFrame">>[1],
@@ -188,13 +202,12 @@ async function sendBeginFrame(
     try {
       return await client.send("HeadlessExperimental.beginFrame", params);
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : String(err);
-      const isPending = msg.includes("Another frame is pending");
-      if (isPending && attempt < PENDING_FRAME_RETRIES) {
-        await new Promise((r) => setTimeout(r, 50 * 2 ** attempt));
+      const delayMs = beginFrameRetryDelayMs(err, attempt);
+      if (delayMs !== undefined) {
+        await new Promise((r) => setTimeout(r, delayMs));
         continue;
       }
-      if (isPending) {
+      if (isPendingFrame(err)) {
         throw new Error(
           `[BeginFrame] Frame still pending after ${PENDING_FRAME_RETRIES} retries: CPU overloaded by parallel renders. ` +
             `Reduce concurrent renders or use --docker for isolation.`,
@@ -829,6 +842,10 @@ export async function ensureRenderFrameSiblings(page: Page): Promise<void> {
   );
 }
 
+export interface InjectedVideo extends HTMLVideoElement {
+  __hfHostVisible?: boolean;
+}
+
 export interface InjectVideoFramesOptions {
   /** When set, syncs `video[data-start]` visibility in the same page.evaluate before injecting. */
   activeVideoIds?: readonly string[];
@@ -914,8 +931,8 @@ async function injectResolvedVideoFramesBatch(
       // shorter than the host's authored data-duration, where the runtime
       // truncates visibility but the replacement <img> must hold its last
       // frame) — those must NOT be skipped here.
-      const ancestorHiddenCache = new Map<HTMLElement, boolean>();
-      const isVisualAncestorHidden = (el: HTMLElement): boolean => {
+      const ancestorHiddenCache = new Map<Element, boolean>();
+      const isVisualAncestorHidden = (el: Element): boolean => {
         const cached = ancestorHiddenCache.get(el);
         if (cached !== undefined) return cached;
         let hidden = false;
@@ -940,6 +957,104 @@ async function injectResolvedVideoFramesBatch(
         return hidden;
       };
 
+      // The absolute <img> escapes an ancestor that crops the video but has no `position`.
+      // Returns that crop as a path in the <img>'s own space, before its transform.
+      const cropEscapedBy = (
+        video: HTMLVideoElement,
+        style: CSSStyleDeclaration,
+        box: { left: number; top: number },
+      ): string | null => {
+        const block = video.offsetParent;
+        const hasOwnCropOrUnflattenedTransform =
+          style.clipPath !== "none" ||
+          style.transform.startsWith("matrix3d") ||
+          [style.translate, style.rotate, style.scale].some((value) => value !== "none");
+        if (!block || style.position === "absolute" || hasOwnCropOrUnflattenedTransform)
+          return null;
+
+        type Corner = { x: number; y: number; dx: number; dy: number; rx: number; ry: number };
+        const crops: Corner[][] = [];
+        for (let el = video.parentElement; el && el !== block; el = el.parentElement) {
+          const css = window.getComputedStyle(el);
+          const cropsX = css.overflowX !== "visible";
+          const cropsY = css.overflowY !== "visible";
+          if (!(cropsX || cropsY) || css.display === "inline" || css.display === "contents")
+            continue;
+
+          const { offsetWidth, offsetHeight, clientLeft, clientTop, clientWidth, clientHeight } =
+            el;
+          const radius = (value: string) => {
+            const [x = "", y = x] = value.split(" ");
+            const px = (part: string, size: number) =>
+              (parseFloat(part) || 0) * (part.endsWith("%") ? size / 100 : 1);
+            return { x: px(x, offsetWidth), y: px(y, offsetHeight) };
+          };
+          const topLeft = radius(css.borderTopLeftRadius);
+          const topRight = radius(css.borderTopRightRadius);
+          const bottomRight = radius(css.borderBottomRightRadius);
+          const bottomLeft = radius(css.borderBottomLeftRadius);
+          const fit = Math.min(
+            1,
+            offsetWidth / Math.max(topLeft.x + topRight.x, bottomLeft.x + bottomRight.x),
+            offsetHeight / Math.max(topLeft.y + bottomLeft.y, topRight.y + bottomRight.y),
+          );
+          const left = el.offsetLeft + clientLeft;
+          const top = el.offsetTop + clientTop;
+          const corner = (outer: { x: number; y: number }, dx: number, dy: number): Corner => {
+            const borderX = dx > 0 ? clientLeft : offsetWidth - clientLeft - clientWidth;
+            const borderY = dy > 0 ? clientTop : offsetHeight - clientTop - clientHeight;
+            return {
+              x: cropsX ? (dx > 0 ? left : left + clientWidth) : dx * -1e5,
+              y: cropsY ? (dy > 0 ? top : top + clientHeight) : dy * -1e5,
+              dx,
+              dy,
+              rx: Math.max(0, outer.x * fit - borderX),
+              ry: Math.max(0, outer.y * fit - borderY),
+            };
+          };
+          crops.push([
+            corner(topLeft, 1, 1),
+            corner(topRight, -1, 1),
+            corner(bottomRight, -1, -1),
+            corner(bottomLeft, 1, -1),
+          ]);
+        }
+        if (crops.length === 0) return null;
+        const crop = crops.reduce((inner, outer) =>
+          inner.map((a, index) => {
+            const b = outer[index] ?? a;
+            const x = a.dx > 0 ? Math.max(a.x, b.x) : Math.min(a.x, b.x);
+            const y = a.dy > 0 ? Math.max(a.y, b.y) : Math.min(a.y, b.y);
+            const at = [a, b].filter((each) => each.x === x && each.y === y);
+            const rx = Math.max(0, ...at.map((each) => each.rx));
+            const ry = Math.max(0, ...at.map((each) => each.ry));
+            return { ...a, x, y, rx, ry };
+          }),
+        );
+        const [start, , end] = crop;
+        if (start && end && (start.x >= end.x || start.y >= end.y)) return "inset(100%)";
+
+        const [originX = 0, originY = 0] = style.transformOrigin.split(" ").map(parseFloat);
+        const undoTransform = new DOMMatrix()
+          .translate(originX, originY)
+          .multiply(new DOMMatrix(style.transform))
+          .translate(-originX, -originY)
+          .inverse();
+        const point = (x: number, y: number) => {
+          const local = undoTransform.transformPoint({ x: x - box.left, y: y - box.top });
+          return `${local.x.toFixed(3)} ${local.y.toFixed(3)}`;
+        };
+        const arc = 0.44772;
+        const sides = crop.map(({ x, y, dx, dy, rx, ry }) => {
+          const onSide = [point(x, y + dy * ry), point(x, y + dy * ry * arc)];
+          const onEdge = [point(x + dx * rx * arc, y), point(x + dx * rx, y)];
+          const [from, ...curve] =
+            dx === dy ? [...onSide, ...onEdge] : [...onEdge.reverse(), ...onSide.reverse()];
+          return `${from} C ${curve.join(" ")}`;
+        });
+        return `path("M ${sides.join(" L ")} Z")`;
+      };
+
       const hf = (
         window as Window & {
           __hf?: {
@@ -955,14 +1070,13 @@ async function injectResolvedVideoFramesBatch(
       if (activeVideoIds !== null) {
         const active = new Set(activeVideoIds);
         const setColorGradingVisibility = hf?.colorGrading?.setSourceVisibility;
-        const videos = Array.from(
-          document.querySelectorAll("video[data-start]"),
-        ) as HTMLVideoElement[];
+        const videos = Array.from(document.querySelectorAll<InjectedVideo>("video[data-start]"));
         for (const video of videos) {
           const img = video.nextElementSibling as HTMLElement | null;
           const hasImg = img && img.classList.contains("__render_frame__");
+          video.__hfHostVisible = !isVisualAncestorHidden(video);
           const visible =
-            active.has(window.__hfMediaId?.(video) || video.id) && !isVisualAncestorHidden(video);
+            active.has(window.__hfMediaId?.(video) || video.id) && video.__hfHostVisible;
           video.style.setProperty("visibility", "hidden", "important");
           video.style.setProperty("pointer-events", "none", "important");
           if (hasImg) {
@@ -1017,6 +1131,8 @@ async function injectResolvedVideoFramesBatch(
           height: offsetHeight > 0 ? offsetHeight : (videoRect?.height ?? 0),
         };
 
+        const escapedCrop = cropEscapedBy(video, computedStyle, videoBox);
+
         if (isNewImage) {
           img = document.createElement("img");
           img.classList.add("__render_frame__");
@@ -1062,9 +1178,17 @@ async function injectResolvedVideoFramesBatch(
         img.style.height = `${videoBox.height}px`;
         // `videoBox` is a border-box even when the video is content-box.
         img.style.boxSizing = "border-box";
+        // Page rules for `img`, such as `max-width: 100%`, must not resize or move the frame.
+        img.style.minWidth = "0";
+        img.style.minHeight = "0";
+        img.style.maxWidth = "none";
+        img.style.maxHeight = "none";
+        img.style.margin = "0";
+        img.style.padding = computedStyle.padding;
         img.style.objectFit = computedStyle.objectFit;
         img.style.objectPosition = computedStyle.objectPosition;
         img.style.zIndex = computedStyle.zIndex;
+        if (escapedCrop) img.style.clipPath = escapedCrop;
 
         // Publish after full decode so raster cannot race it with a reduced JPEG decode.
         img.style.setProperty("visibility", "hidden", "important");
@@ -1105,6 +1229,11 @@ async function injectResolvedVideoFramesBatch(
         (window as unknown as { __hfReseekGpu?: (n: number) => void }).__hfReseekGpu?.(
           reseekGpuTime,
         );
+      }
+      try {
+        if (activeVideoIds) window.__hfObserveCapture?.(activeVideoIds, isVisualAncestorHidden);
+      } catch {
+        return injectedIds;
       }
       return injectedIds;
     },

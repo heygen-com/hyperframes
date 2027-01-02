@@ -13,6 +13,8 @@ import {
   EDITING_CONNECT,
   EDITING_PORT,
   DRAFT_CHROME,
+  DUE_COPIES,
+  OFF_SCREEN_COPIES,
   EDITING_PROTOCOL_VERSION,
   isPlainRecord,
   EDITING_REQUEST_KINDS,
@@ -34,7 +36,7 @@ import {
   queryElements,
   readEveryMatch,
 } from "./editingHandles";
-import { elementGeometry } from "./editingGeometry";
+import { elementGeometryWithOffsets } from "./editingGeometry";
 import { pointerTargetsAt } from "./editingTargets";
 import { hitTestAt } from "./hitTest";
 import { layersOf } from "./editingLayers";
@@ -257,7 +259,7 @@ const HANDLERS: Handlers = {
   hello: () => ({
     version: EDITING_PROTOCOL_VERSION,
     kinds: [...EDITING_REQUEST_KINDS],
-    accepts: [DRAFT_CHROME],
+    accepts: [DRAFT_CHROME, OFF_SCREEN_COPIES, DUE_COPIES],
   }),
   "runtime-snapshot": () => ({
     playerReady: Boolean(window.__player),
@@ -265,10 +267,10 @@ const HANDLERS: Handlers = {
     clipManifest: window.__clipManifest ?? null,
     clipParents: clipParents(window.__clipTree?.roots ?? []),
   }),
-  "wait-for-seek": async () => {
+  "wait-for-seek": async ({ offScreenCopies }) => {
     const wait = window.__hfWaitForSeekCompletion;
     if (typeof wait !== "function") return { waited: false };
-    await wait();
+    await wait({ offScreenCopies });
     return { waited: true };
   },
   "set-loop-start": ({ seconds }) => {
@@ -295,7 +297,7 @@ const HANDLERS: Handlers = {
   describe: ({ handles }) => ({ elements: describeHandles(handles) }),
   ancestors: ({ handles }) => ({ ancestors: ancestorHandles(handles) }),
   query: ({ selector }) => queryElements(selector),
-  geometry: ({ handles, children }) => elementGeometry(handles, children),
+  geometry: ({ handles, children }) => elementGeometryWithOffsets(handles, children),
   layers: ({ group, offset }) => layersOf(group, offset),
   draft: ({ drafts, chrome }) => ({
     ...drawDrafts(drafts, chrome),

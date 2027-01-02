@@ -15,6 +15,8 @@ import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { writeEffect } from "./__fixtures__/nextLibrary.js";
+import { pathArg } from "../utils/shellArg.js";
 import { AskError, type Asker, asked } from "./ask.js";
 import { findFFmpeg } from "../browser/ffmpeg.js";
 import { type Clip, cutPart, keepFramesIn, readOnce, span, wordsOf } from "./clip.js";
@@ -248,7 +250,7 @@ describe.skipIf(process.platform === "win32")("Auto never writes through a link"
       const folder = place();
       const inProject = join(project, ".hyperframes", "auto");
       await expect(Work.create(folder, state())).rejects.toThrow(
-        `Leave out --out, or use ${inProject}.`,
+        `Leave out --out, or use --out ${pathArg(inProject)}.`,
       );
       await expect(Work.open(folder, undefined, project)).rejects.toThrow(/is outside the project/);
       expect(existsSync(folder)).toBe(false);
@@ -294,17 +296,7 @@ describe.skipIf(process.platform === "win32")("Auto never writes through a link"
 
   describe("the library offers only effects made of real files", () => {
     const library = () => join(dir, "library");
-    const effect = (name: string): string => {
-      const folder = join(library(), name);
-      mkdirSync(join(folder, "template", "assets"), { recursive: true });
-      writeFileSync(join(folder, "effect.json"), "{}");
-      writeFileSync(join(folder, "SKILL.md"), "# effect");
-      writeFileSync(
-        join(folder, "template", "index.html"),
-        '<video data-footage-slot="main"></video>',
-      );
-      return folder;
-    };
+    const effect = (name: string) => writeEffect(library(), name);
     const offered = () => pool(library(), { width: 1080, height: 1920 }, true).map((e) => e.id);
 
     it("an effect of real files is offered", () => {

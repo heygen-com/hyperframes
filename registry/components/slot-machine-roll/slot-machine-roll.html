@@ -106,6 +106,12 @@
     var tone = tones[pick(tones, vars.tone, "ink")];
     var result = (typeof vars.result === "string" ? vars.result : "").replace(/\s+/g, "");
     if (result.length === 0) result = "A7K";
+    var characters = Array.from(
+      new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(result),
+      function (part) {
+        return part.segment;
+      },
+    );
 
     var roots = document.querySelectorAll(".hf-catalog-slot-machine-roll");
     for (var i = 0; i < roots.length; i += 1) {
@@ -117,11 +123,11 @@
       root.style.setProperty("--hf-slot-base", (dir === 1 ? 0 : -row) + "px");
       root.style.setProperty("--hf-slot-color", tone);
       root.textContent = "";
-      for (var j = 0; j < result.length; j += 1) {
+      for (var j = 0; j < characters.length; j += 1) {
         var reel = document.createElement("i");
-        reel.appendChild(document.createTextNode(dir === 1 ? "0" : result.charAt(j)));
+        reel.appendChild(document.createTextNode(dir === 1 ? "0" : characters[j]));
         reel.appendChild(document.createElement("br"));
-        reel.appendChild(document.createTextNode(dir === 1 ? result.charAt(j) : "0"));
+        reel.appendChild(document.createTextNode(dir === 1 ? characters[j] : "0"));
         var slot = document.createElement("span");
         slot.appendChild(reel);
         root.appendChild(slot);

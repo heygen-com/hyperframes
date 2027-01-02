@@ -3,7 +3,9 @@
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { applyVariableBindings } from "./applyVariableBindings";
-import { getVariables } from "./getVariables";
+import { decodeCssEscapes } from "@hyperframes/parsers/asset-paths";
+import { parseCss } from "@hyperframes/parsers/postcss";
+import { getVariables, injectCompositionCssVariables } from "./getVariables";
 
 type TestWindow = Window & {
   __hfVariables?: unknown;
@@ -74,6 +76,33 @@ describe("applyVariableBindings", () => {
     const root = document.getElementById("root");
     expect(root?.style.getPropertyValue("--accent")).toBe("#ff0000");
     expect(root?.style.getPropertyValue("--count")).toBe("3");
+  });
+
+  it.each([
+    ["declared properties", injectCompositionCssVariables],
+    ["preview bindings", applyVariableBindings],
+  ] as const)("preserves an overridden title and the next style in %s", (_, apply) => {
+    const title = "Don't stop\\41\nAfter ([ /* now !important";
+    win.__hfVariables = { title };
+    document.body.innerHTML =
+      '<div data-composition-id="card"><h1 data-var-text="title"></h1></div>';
+    const root = document.body.firstElementChild as HTMLElement;
+    root.setAttribute(
+      "data-composition-variables",
+      JSON.stringify([
+        { id: "title", type: "string", default: "Original" },
+        { id: "spacing", type: "number", default: 12 },
+      ]),
+    );
+
+    apply(document);
+
+    const properties: Record<string, string> = {};
+    parseCss(root.style.cssText).walkDecls((decl) => {
+      properties[decl.prop] = decodeCssEscapes(decl.value);
+    });
+    expect(properties).toEqual({ "--title": title, "--spacing": "12" });
+    if (apply === applyVariableBindings) expect(root.querySelector("h1")?.textContent).toBe(title);
   });
 
   it("applies a font value's family name, and skips other objects", () => {

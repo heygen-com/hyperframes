@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -101,6 +101,23 @@ describe("info", () => {
         height: 1080,
         duration: 3,
       });
+    } finally {
+      log.mockRestore();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  // Windows needs extra rights to make a link.
+  it.skipIf(process.platform === "win32")("counts a broken link as no bytes", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-info-"));
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      const html = '<div data-composition-id="main"></div>';
+      writeFileSync(join(dir, "index.html"), html);
+      symlinkSync(join(dir, "moved.mp4"), join(dir, "clip.mp4"));
+      await info.run?.({ args: { _: [], dir, json: true, media: false }, rawArgs: [], cmd: info });
+
+      expect(JSON.parse(String(log.mock.calls[0]?.[0])).size).toBe(html.length);
     } finally {
       log.mockRestore();
       rmSync(dir, { recursive: true, force: true });

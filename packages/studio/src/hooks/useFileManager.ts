@@ -61,29 +61,52 @@ export function useFileManager({
     fontAssets,
   } = useFileTree({ projectId, projectIdRef });
 
-  const updateEditingFileContent = useCallback((path: string, content: string) => {
-    if (editingPathRef.current === path) {
-      setEditingFile({ path, content });
+  const pendingRead = useRef<{
+    projectId: string;
+    path: string;
+    controller: AbortController;
+    target?: PatchTarget;
+  } | null>(null);
+  const selectEditingFile = useCallback((file: React.SetStateAction<EditingFile | null>) => {
+    if (typeof file !== "function") {
+      pendingRead.current?.controller.abort();
+      pendingRead.current = null;
     }
+    setEditingFile(file);
   }, []);
+  const updateEditingFileContent = useCallback(
+    (path: string, content: string) => {
+      if (projectIdRef.current !== projectId) return;
+      const read = pendingRead.current;
+      // A save can finish before an older file selection returns. Use the saved text for that selection.
+      if (read?.path === path && read.projectId === projectIdRef.current) {
+        pendingRead.current = null;
+        read.controller.abort();
+        setEditingFile({ path, content });
+        if (read.target)
+          setRevealSourceOffset(findTagByTarget(content, read.target)?.start ?? null);
+      } else {
+        setEditingFile((current) => (current?.path === path ? { path, content } : current));
+      }
+    },
+    [projectId],
+  );
 
   // Studio's own editor tab mirrors whatever it just wrote, on top of the
   // shared writer — a host mounting useProjectFileWriter directly has no
   // editor tab and does not need this.
   const writeProjectFile = useCallback(
     async (path: string, content: string, expectedContent?: string): Promise<void> => {
-      const writeProjectId = projectIdRef.current;
       await writeProjectFileRaw(path, content, expectedContent);
-      if (projectIdRef.current === writeProjectId && editingPathRef.current === path) {
-        setEditingFile({ path, content });
-      }
+      updateEditingFileContent(path, content);
     },
-    [writeProjectFileRaw],
+    [writeProjectFileRaw, updateEditingFileContent],
   );
 
   // ── Editor save (debounced content change) ──
 
   const editorSave = useEditorSave({
+    editingContent: editingFile?.content,
     editingPathRef,
     projectIdRef,
     readProjectFile,
@@ -115,74 +138,53 @@ export function useFileManager({
 
   // ── File select ──
 
-  const revealRequestIdRef = useRef(0);
-  const revealAbortRef = useRef<AbortController | null>(null);
-
-  const handleFileSelect = useCallback(
-    (path: string) => {
+  const selectSource = useCallback(
+    (path: string, target?: PatchTarget) => {
       const pid = projectIdRef.current;
-      if (!pid) return;
-      revealAbortRef.current?.abort();
-      revealAbortRef.current = null;
-      revealRequestIdRef.current++;
-      // Skip fetching binary content for media files — just set the path for preview
+      if (!pid || !path) return;
+      pendingRead.current?.controller.abort();
+      pendingRead.current = null;
       if (isMediaFile(path)) {
         setEditingFile({ path, content: null });
         return;
       }
-      studioApiFetch(`/api/projects/${encodeURIComponent(pid)}/files/${encodeURIComponent(path)}`)
+      if (target && editingPathRef.current === path && editingFile?.content != null) {
+        setRevealSourceOffset(findTagByTarget(editingFile.content, target)?.start ?? null);
+        return;
+      }
+      const controller = new AbortController();
+      const read = { projectId: pid, path, controller, target };
+      pendingRead.current = read;
+      const isCurrent = () => pendingRead.current === read && projectIdRef.current === pid;
+      studioApiFetch(`/api/projects/${encodeURIComponent(pid)}/files/${encodeURIComponent(path)}`, {
+        signal: controller.signal,
+      })
         .then((r) => {
           if (!r.ok) throw new Error(`Failed to load ${path} (${r.status})`);
           return r.json();
         })
         .then((data: { content?: string; version?: string }) => {
+          if (!isCurrent()) return;
+          pendingRead.current = null;
           if (data.content != null) {
             fileVersions.set(path, data.version ?? null);
             setEditingFile({ path, content: data.content });
+            if (target) setRevealSourceOffset(findTagByTarget(data.content, target)?.start ?? null);
           }
         })
         .catch((err: unknown) => {
+          if (!isCurrent()) return;
+          pendingRead.current = null;
           showToast(err instanceof Error ? err.message : `Failed to load ${path}`, "error");
         });
     },
-    [fileVersions, showToast],
+    [editingFile?.content, fileVersions, showToast],
   );
 
-  // ── Click-to-source ──
-
+  const handleFileSelect = useCallback((path: string) => selectSource(path), [selectSource]);
   const openSourceForSelection = useCallback(
-    (sourceFile: string, target: PatchTarget) => {
-      const pid = projectIdRef.current;
-      if (!pid || !sourceFile) return;
-      revealAbortRef.current?.abort();
-      revealAbortRef.current = null;
-      if (editingPathRef.current === sourceFile && editingFile?.content != null) {
-        const match = findTagByTarget(editingFile.content, target);
-        setRevealSourceOffset(match ? match.start : null);
-        return;
-      }
-      const requestId = ++revealRequestIdRef.current;
-      const controller = new AbortController();
-      revealAbortRef.current = controller;
-      studioApiFetch(
-        `/api/projects/${encodeURIComponent(pid)}/files/${encodeURIComponent(sourceFile)}`,
-        {
-          signal: controller.signal,
-        },
-      )
-        .then((r) => r.json())
-        .then((data: { content?: string; version?: string }) => {
-          if (requestId !== revealRequestIdRef.current) return;
-          if (data.content != null) {
-            fileVersions.set(sourceFile, data.version ?? null);
-            setEditingFile({ path: sourceFile, content: data.content });
-            const match = findTagByTarget(data.content, target);
-            setRevealSourceOffset(match ? match.start : null);
-          }
-        })
-        .catch(() => {});
-    },
-    [editingFile?.content, fileVersions],
+    (path: string, target: PatchTarget) => selectSource(path, target),
+    [selectSource],
   );
 
   // ── Upload ──
@@ -410,7 +412,7 @@ export function useFileManager({
   return {
     // State
     editingFile,
-    setEditingFile,
+    setEditingFile: selectEditingFile,
     projectDir,
     fileTree,
     fileTreeLoaded,

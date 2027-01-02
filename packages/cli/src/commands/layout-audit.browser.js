@@ -965,6 +965,71 @@
     return position === "absolute" || position === "fixed";
   }
 
+  const isUnset = (value) => !value || value === "none";
+
+  // An element's own scale and shift, [x, y] each; null once it is turned or tilted, as its box then says nothing
+  // about its corners.
+  function straightTransform(element) {
+    const { transform, rotate, scale } = getComputedStyle(element);
+    const turn = isUnset(rotate) ? 0 : Number.parseFloat(rotate);
+    if (turn % 180 !== 0) return null;
+    const half = turn % 360 === 0 ? 1 : -1;
+    const [x, y = x] = isUnset(scale) ? [1] : scale.split(" ").map(Number);
+    const matrix = isUnset(transform)
+      ? [1, 0, 0, 1, 0, 0]
+      : /^matrix\(([^)]+)\)$/.exec(transform)?.[1].split(",").map(Number);
+    if (!matrix || Math.abs(matrix[1]) > 1e-4 || Math.abs(matrix[2]) > 1e-4) return null;
+    return {
+      scale: [matrix[0] * x * half, matrix[3] * y * half],
+      shift: [matrix[4] * x * half, matrix[5] * y * half],
+    };
+  }
+
+  // Whether media without its own zoom is no larger than the frame on one axis, or hangs over both sides of it.
+  // Unzoomed media that starts at one edge and runs past the other was more likely never sized.
+  function sizedForFrame([start, end], [frameStart, frameEnd], local, origin, scale, shift, slack) {
+    const size = (end - start) / Math.abs(scale);
+    if (size <= frameEnd - frameStart + slack) return true;
+    const layout = local || size;
+    const share = scale < 0 ? 1 - origin / layout : origin / layout;
+    const shifted = start + share * (end - start - size);
+    return [shifted, shifted - (shift * size) / layout].some(
+      (from) => from < frameStart - slack === from + size > frameEnd + slack,
+    );
+  }
+
+  // A zoom or cover crop leaves no part of a frame that hides the rest empty.
+  function isCoverCrop(child, childRect, containerStyle, containerRect, overflow, tolerance) {
+    if (!["IMG", "VIDEO"].includes(authoredElement(child).tagName)) return false;
+    if (overflowFor(containerRect, childRect, tolerance)) return false;
+    const own = straightTransform(child);
+    if (!own) return false;
+    const origin = (getComputedStyle(child).transformOrigin || "")
+      .split(" ")
+      .map(Number.parseFloat);
+    const cropped = (axis, [before, after], style, local) => {
+      if (overflow[before] == null && overflow[after] == null) return true;
+      const span = (box) => [box[before], box[after]];
+      const [scale, shift] = [own.scale[axis], own.shift[axis]];
+      return (
+        ["hidden", "clip"].includes(style) &&
+        sizedForFrame(
+          span(childRect),
+          span(containerRect),
+          local,
+          origin[axis] || 0,
+          scale,
+          shift,
+          tolerance,
+        )
+      );
+    };
+    return (
+      cropped(0, ["left", "right"], containerStyle.overflowX, child.offsetWidth) &&
+      cropped(1, ["top", "bottom"], containerStyle.overflowY, child.offsetHeight)
+    );
+  }
+
   function containerOverflowIssues(root, time, tolerance) {
     const issues = [];
     const containers = Array.from(root.querySelectorAll("*")).filter((element) => {
@@ -990,7 +1055,8 @@
         const overflow = checksEveryChild
           ? overflowFor(childRect, containerRect, tolerance)
           : horizontalOverflow(childRect, containerRect, tolerance);
-        if (!overflow) continue;
+        if (!overflow || isCoverCrop(child, childRect, style, containerRect, overflow, tolerance))
+          continue;
         issues.push({
           code: "container_overflow",
           severity: "warning",
@@ -1049,13 +1115,18 @@
     return parts.length === 4 && /^(rgb|hsl)a?$/i.test(name) ? alphaValue(parts[3]) : 1;
   }
 
+  function textFillAlpha(style) {
+    return colorAlpha(style.webkitTextFillColor || style.color);
+  }
+
   // A text block competes for space only when it is solid: watermark-style text
   // (low colour alpha) is decorative and exempt, as are elements opted out with
   // data-layout-allow-overlap.
   function isSolidTextBlock(element) {
     if (!isVisibleElement(element) || !hasOwnTextCandidate(element, true)) return false;
     if (hasAllowOverlapFlag(element)) return false;
-    return colorAlpha(getComputedStyle(element).color) >= 0.35;
+    const style = getComputedStyle(element);
+    return (isCaptionsText(element) ? textFillAlpha(style) : colorAlpha(style.color)) >= 0.35;
   }
 
   const RUNTIME_HIDDEN_CLIP = "[data-hf-clip-hidden]";
@@ -1137,33 +1208,192 @@
     return null;
   }
 
-  // Two in-flow text blocks governed by the same flex/grid container are placed
-  // by the layout engine, which reserves space for each — they cannot visually
-  // collide. Any measured text-rect overlap between them is line-box / leading
-  // slop (tight stacks, number lockups, super/subscript units), not a collision.
-  // A real overlap bug needs free positioning (absolute/fixed), which keeps a
-  // different formatting context and is still flagged.
-  function isManagedFlowOverlap(a, b) {
+  function sharesManagedFlow(a, b) {
     if (!isInFlow(a) || !isInFlow(b)) return false;
     const container = nearestFlexGridAncestor(a);
     return !!container && container === nearestFlexGridAncestor(b);
   }
 
-  // Two solid text blocks whose boxes overlap by more than a fifth of the
-  // smaller block read as a collision — unreadable, and invisible to the
-  // overflow checks, which only compare an element against its container.
-  function overlapIssue(a, b, time) {
-    if (isNested(a.element, b.element)) return null;
-    if (isManagedFlowOverlap(a.element, b.element)) return null;
-    if (!overlapsByAFifth(a.rects, b.rects)) return null;
-    if (!overlapsByAFifth(glyphRects(a), glyphRects(b))) return null;
+  // Nearly opaque captions can establish a held collision. Rotated boxes cannot prove one.
+  function isSolidCaption(element) {
+    return (
+      isCaptionsText(element) &&
+      textFillAlpha(getComputedStyle(element)) * opacityChain(element) >= 0.9 &&
+      paintFlips(element) !== null
+    );
+  }
+
+  function isCopyStackedOnSameText(a, b) {
+    if (textContentFor(a.element) !== textContentFor(b.element)) return false;
+    const larger = Math.max(rectsArea(a.rects), rectsArea(b.rects));
+    return fragmentIntersectionArea(a.rects, b.rects) >= larger * 0.8;
+  }
+
+  function separatedPieces(a, b) {
+    return (
+      a && a.bottom > b.top && b.bottom > a.top && (a.right + 1 < b.left || b.right + 1 < a.left)
+    );
+  }
+
+  const captionGraphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+
+  // Segment the rendered text once across inline spans. A mark may be in the next text node.
+  function addCaptionLetters(run, letters, used, node, part, paint) {
+    const end = used + part.word.length;
+    for (let offset = used; offset < end; ) {
+      const { segment, index } = letters.containing(offset);
+      const from = part.start + offset - used;
+      offset = Math.min(end, index + segment.length);
+      const box = unionRects(textRangeRects(node, from, part.start + offset - used));
+      if (!box) continue;
+      const painted = paint.map((area) => cropRect(box, area)).filter(Boolean);
+      if (!painted.length) continue;
+      const last = run.at(-1);
+      if (last?.index === index) {
+        last.box = unionRects([last.box, box]);
+        last.painted.push(...painted);
+      } else run.push({ text: segment, index, box, painted });
+    }
+  }
+
+  // Keep the source offsets for Range, but compare the letters as rendered (including casing).
+  function measureCaptionRuns(root) {
+    const rendered = textContentFor(root).split(" ");
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    const byOwner = new Map();
+    let index = 0;
+    let used = 0;
+    let run;
+    let letters;
+    let previous;
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const owner = node.parentElement;
+      const style = getComputedStyle(owner);
+      if (style.visibility !== "visible") continue;
+      const parts = wordClientRects(owner, [node]);
+      if (!parts.length) continue;
+      const metrics = horizontalTextMetrics(owner, style);
+      if (!metrics) return null;
+      const solid = isSolidCaption(owner);
+      const runs = byOwner.get(owner) ?? [];
+      byOwner.set(owner, runs);
+      for (const part of parts) {
+        const { word, rects } = part;
+        if (!rendered[index] || used + word.length > rendered[index].length) return null;
+        if (!used) letters = captionGraphemes.segment(rendered[index]);
+        if (!used || separatedPieces(previous, rects[0])) run = [];
+        previous = rects.at(-1);
+        if (solid) {
+          const paint = cropToPainted(
+            owner,
+            rects.map((box) => inkRect(toRect(box), metrics)),
+          );
+          if (paint.length) {
+            addCaptionLetters(run, letters, used, node, part, paint);
+            if (run.length && runs.at(-1) !== run) runs.push(run);
+          }
+        }
+        used += word.length;
+        if (used === rendered[index].length) {
+          index++;
+          used = 0;
+        }
+      }
+    }
+    return index === rendered.length && !used ? byOwner : null;
+  }
+
+  function captionRuns(element, cache) {
+    const root = readingBlock(element, document.body);
+    if (!cache.has(root)) cache.set(root, measureCaptionRuns(root));
+    return cache.get(root)?.get(element);
+  }
+
+  const edges = ["left", "right", "top", "bottom"];
+
+  function alignedLetter(a, b) {
+    const tolerance = 0.1 * Math.min(a.height, b.height);
+    return edges.every((edge) => Math.abs(a[edge] - b[edge]) <= tolerance);
+  }
+
+  // A pulse enlarges the whole run, including its spaces between letters. Compare in its original coordinates.
+  function alignedPulse(a, b) {
+    const first = unionRects(a.map((letter) => letter.box));
+    const second = unionRects(b.map((letter) => letter.box));
+    if (rectArea(first) > rectArea(second)) return alignedPulse(b, a);
+    if (
+      (second.width <= first.width + 1 && second.height <= first.height + 1) ||
+      second.width > first.width * 1.15 + 1 ||
+      second.height > first.height * 1.15 + 1 ||
+      second.left > first.left + 2 ||
+      second.right < first.right - 2 ||
+      second.top > first.top + 2 ||
+      second.bottom < first.bottom - 2
+    )
+      return false;
+    const sx = first.width / second.width;
+    const sy = first.height / second.height;
+    return b.every(({ box }, i) =>
+      alignedLetter(
+        a[i].box,
+        rectFromOrigin(
+          first.left + (box.left - second.left) * sx,
+          first.top + (box.top - second.top) * sy,
+          box.width * sx,
+          box.height * sy,
+        ),
+      ),
+    );
+  }
+
+  function touchesLetter(run, letter) {
+    return run.some((other) => overlapsByAFifth(other.painted, letter.painted));
+  }
+
+  function sameCaptionRun(a, b) {
+    const [short, long] = a.length <= b.length ? [a, b] : [b, a];
+    for (let start = 0; start <= long.length - short.length; start++) {
+      if (!short.every((letter, i) => letter.text === long[start + i].text)) continue;
+      if (short.every((letter, i) => alignedLetter(letter.box, long[start + i].box))) return true;
+      const end = start + short.length;
+      if (!alignedPulse(short, long.slice(start, end))) continue;
+      // A pulse must leave adjacent letters readable, even without a space between them.
+      if (!long.some((letter, i) => (i < start || i >= end) && touchesLetter(short, letter)))
+        return true;
+    }
+    return false;
+  }
+
+  function captionCollision(a, b, cache) {
+    if (!isSolidCaption(a) || !isSolidCaption(b)) return null;
+    const left = captionRuns(a, cache);
+    const right = captionRuns(b, cache);
+    if (!left || !right) return null;
+    let matched = false;
+    for (const run of left) {
+      for (const other of right) {
+        if (!run.some((letter) => touchesLetter(other, letter))) continue;
+        if (!sameCaptionRun(run, other)) return true;
+        matched = true;
+      }
+    }
+    return matched ? false : null;
+  }
+
+  function overlapIssue(a, b, time, cache) {
+    if (intersectionArea(a.rect, b.rect) === 0 || isNested(a.element, b.element)) return null;
+    const captionOverlap = sharesManagedFlow(a.element, b.element);
+    if (captionOverlap) {
+      if (!captionCollision(a.element, b.element, cache)) return null;
+    } else {
+      if (!overlapsByAFifth(a.rects, b.rects)) return null;
+      const collision = captionCollision(a.element, b.element, cache);
+      if (collision === false || (collision === null && isCopyStackedOnSameText(a, b))) return null;
+      if (!overlapsByAFifth(glyphRects(a), glyphRects(b))) return null;
+    }
     return {
-      // Warning at the per-sample level: a single-sample overlap is usually an
-      // entrance/exit transient (two blocks crossing mid-animation), not a real
-      // collision. `collapseStaticLayoutIssues` (utils/layoutAudit.ts) re-promotes
-      // this to error once the SAME overlap is held across >= 2 adjacent samples
-      // (or ~500ms of timeline) — a persistence-tiered replacement for the old
-      // "re-promote once data-layout-allow-overlap is widely adopted" plan (#U10).
+      // A single collision can be a transition. Only held collisions become errors.
+      ...(captionOverlap ? { captionOverlap } : {}),
       code: "content_overlap",
       severity: "warning",
       time,
@@ -1212,13 +1442,133 @@
       }
       participating.push(block);
     }
+    const overlaps = [];
+    const captionCache = new Map();
     for (let i = 0; i < participating.length; i++) {
       for (let j = i + 1; j < participating.length; j++) {
-        const issue = overlapIssue(participating[i], participating[j], time);
-        if (issue) issues.push(issue);
+        const [a, b] = [participating[i], participating[j]];
+        const issue = overlapIssue(a, b, time, captionCache);
+        if (issue) overlaps.push({ a, b, issue });
       }
     }
+    issues.push(...overlapsThatShow(overlaps, root).map(({ issue }) => issue));
     return issues;
+  }
+
+  // Runs at every sample of the dense grid, so hit testing is set up only once two texts do overlap.
+  function overlapsThatShow(overlaps, root) {
+    if (overlaps.length === 0 || typeof document.elementsFromPoint !== "function") return overlaps;
+    const frame = rootRectFor(root);
+    const restoreHits = restoreHitTesting(root);
+    try {
+      return overlaps.filter(({ a, b }) => !hiddenWhereTheyMeet(a, b, frame));
+    } finally {
+      restoreHits();
+    }
+  }
+
+  // Close to the edges, so a cover that stops short of where the texts meet leaves a probe uncovered.
+  const MEETING_PROBE_FRACTIONS = [0.02, 0.5, 0.98];
+
+  function hiddenWhereTheyMeet(a, b, frame) {
+    // Each pairs a scene that could hide one of the texts with that text; most pairs have none after one probe.
+    const texts = [a.element, b.element];
+    let covers = null;
+    for (const [x, y] of meetingProbes(glyphRects(a), glyphRects(b))) {
+      const stack = document.elementsFromPoint(x, y);
+      covers ??= stack
+        .filter((element) => !texts.includes(element))
+        .flatMap((element) =>
+          texts
+            .filter((text) => isForeignElement(text, element) && isSolidScene(element, text, frame))
+            .map((text) => ({ element, box: element.getBoundingClientRect(), text, above: false })),
+        );
+      covers = covers.filter((cover) => staysOver(cover, stack, x, y));
+      if (covers.length === 0) return false;
+    }
+    return !!covers && covers.some((cover) => cover.above);
+  }
+
+  function* meetingProbes(aRects, bRects) {
+    for (const aRect of aRects) {
+      for (const bRect of bRects) {
+        if (intersectionArea(aRect, bRect) === 0) continue;
+        const [left, top] = [Math.max(aRect.left, bRect.left), Math.max(aRect.top, bRect.top)];
+        const width = Math.min(aRect.right, bRect.right) - left;
+        const height = Math.min(aRect.bottom, bRect.bottom) - top;
+        for (const fy of MEETING_PROBE_FRACTIONS) {
+          for (const fx of MEETING_PROBE_FRACTIONS) yield [left + width * fx, top + height * fy];
+        }
+      }
+    }
+  }
+
+  // Glyphs can hang out of their box, where the text cannot be hit: the cover must be there, and be above the
+  // text wherever both are hit. Without one such point nothing says which of them is in front.
+  function staysOver(cover, stack, x, y) {
+    // Its ::before, ::after and overflowing text are hit as the element too, outside the box its background fills.
+    const { left, top, right, bottom } = cover.box;
+    if (x < left || x > right || y < top || y > bottom) return false;
+    const coverAt = stack.indexOf(cover.element);
+    const textAt = stack.findIndex((hit) => cover.text.contains(hit));
+    if (textAt !== -1) cover.above = true;
+    return coverAt !== -1 && (textAt === -1 || coverAt < textAt);
+  }
+
+  // Stricter than isOpaqueOccluder, which takes 0.6 alpha and unread media as opaque. Only a cover as wide
+  // or as tall as the frame, such as one half of a split screen, or one that holds the whole text counts: a
+  // label's own pill over part of a headline is a collision.
+  function isSolidScene(element, covered, frame) {
+    // An SVG shape paints its fill, never its CSS background.
+    if (element.ownerSVGElement) return false;
+    const box = element.getBoundingClientRect();
+    const spansFrame = box.width >= frame.width - 2 || box.height >= frame.height - 2;
+    if (!spansFrame && !holdsWholeText(box, covered)) return false;
+    if (opacityChain(element) < 0.999 || !hasSolidBackground(getComputedStyle(element)))
+      return false;
+    if (!paintsItsWholeRect(element)) return false;
+    if (sharedPreserve3d(covered, element) || hasMaskImage(element, covered)) return false;
+    for (let layer = element; layer && !layer.contains(covered); layer = layer.parentElement) {
+      const { filter, mixBlendMode, clipPath } = getComputedStyle(layer);
+      if (!isUnset(filter) || mixBlendMode !== "normal") return false;
+      // Any other clip can cut a hole that falls between the probes.
+      if (!isUnset(clipPath) && !/^(inset|circle|ellipse)\(/.test(clipPath)) return false;
+    }
+    return true;
+  }
+
+  function holdsWholeText(box, element) {
+    return visibleTextClientRects(element, true).every(
+      ({ left, top, right, bottom }) =>
+        left >= box.left && right <= box.right && top >= box.top && bottom <= box.bottom,
+    );
+  }
+
+  // Whether the background fills the bounding rect: not on a hidden box, at a rounded corner, or once turned.
+  function paintsItsWholeRect(element) {
+    const style = getComputedStyle(element);
+    if (style.visibility !== "visible" || element.getClientRects().length !== 1) return false;
+    const corners = ["TopLeft", "TopRight", "BottomRight", "BottomLeft"];
+    if (corners.some((corner) => Number.parseFloat(style[`border${corner}Radius`]) > 0))
+      return false;
+    for (let current = element; current; current = current.parentElement) {
+      if (!straightTransform(current)) return false;
+    }
+    return true;
+  }
+
+  function hasSolidBackground(style) {
+    const everyLayerIs = (value, keyword) =>
+      splitTopLevelCommas(value).every((layer) => layer.trim() === keyword);
+    if (!everyLayerIs(style.backgroundClip, "border-box")) return false;
+    if (colorAlpha(style.backgroundColor) === 1) return true;
+    if (!everyLayerIs(style.backgroundSize, "auto")) return false;
+    if (!everyLayerIs(style.backgroundRepeat, "repeat")) return false;
+    return splitTopLevelCommas(style.backgroundImage).some((layer) => {
+      const stops = layer.match(new RegExp(COLOR_FN, "gi")) || [];
+      const solid = stops.length > 0 && stops.every((color) => colorAlpha(color) === 1);
+      return solid && layer.includes("gradient(") && !namesAColor(withoutScoredColors(layer));
+    });
   }
 
   function hasOpaqueBackground(style) {
@@ -1948,18 +2298,23 @@
   const MATTE_PAIR_LOST_COVERAGE = 0.5;
   const MATTE_MAX_SAMPLES_PER_AXIS = 48;
 
-  function wordClientRects(element) {
+  function textRangeRects(node, start, end) {
+    const range = document.createRange();
+    range.setStart(node, start);
+    range.setEnd(node, end);
+    const rects = Array.from(range.getClientRects()).filter(
+      (rect) => rect.width > 0.5 && rect.height > 0.5,
+    );
+    range.detach();
+    return rects;
+  }
+
+  function wordClientRects(element, nodes = directTextNodes(element)) {
     const words = [];
-    for (const node of directTextNodes(element)) {
+    for (const node of nodes) {
       for (const match of (node.textContent || "").matchAll(/\S+/g)) {
-        const range = document.createRange();
-        range.setStart(node, match.index);
-        range.setEnd(node, match.index + match[0].length);
-        const rects = Array.from(range.getClientRects()).filter(
-          (rect) => rect.width > 0.5 && rect.height > 0.5,
-        );
-        range.detach();
-        if (rects.length > 0) words.push({ word: match[0], rects });
+        const rects = textRangeRects(node, match.index, match.index + match[0].length);
+        if (rects.length > 0) words.push({ word: match[0], start: match.index, rects });
       }
     }
     return words;
@@ -2110,11 +2465,18 @@
     return Number.isFinite(number) && number >= 0 ? number : null;
   }
 
+  // The runtime moves a sub-composition's data-duration to data-hf-authored-duration (runtime/init.ts).
+  function authoredDuration(element) {
+    return Number(
+      element.getAttribute("data-duration") ?? element.getAttribute("data-hf-authored-duration"),
+    );
+  }
+
   function clipLifetime(element) {
     const own = element.closest("[data-start]");
     if (!own) return null;
     const start = Number(own.getAttribute("data-start"));
-    const duration = Number(own.getAttribute("data-duration"));
+    const duration = authoredDuration(own);
     if (!Number.isFinite(start) || !(duration > 0)) return null;
     const hosts = [];
     for (let host = own.parentElement; host; host = host.parentElement) {
@@ -2132,7 +2494,7 @@
         0;
       if (inPoint > 0) {
         const hostEnd = Number(host.getAttribute("data-end"));
-        const hostDuration = Number(host.getAttribute("data-duration")) || hostEnd - hostStart;
+        const hostDuration = authoredDuration(host) || hostEnd - hostStart;
         cutStart = Math.max(cutStart, offset + hostStart);
         if (hostDuration > 0) cutEnd = Math.min(cutEnd, offset + hostStart + hostDuration);
       }
@@ -2202,10 +2564,11 @@
   // frame cannot be read or mapped. A transparent cutout beneath the text is looked through to the
   // video under it; text inside the box of one above it is text_occluded's to judge, because the
   // cutout repaints its subject, face included, over the text.
-  function videoBeneathTextAt(element, x, y) {
+  function videoBeneathTextAt(element, x, y, rootRect) {
     let beneath = false;
     for (const hit of document.elementsFromPoint(x, y)) {
       if (!isForeignElement(element, hit)) {
+        if (fillsCanvas(hit, rootRect) && hidesWholly(hit)) return null;
         beneath = true;
         continue;
       }
@@ -2224,7 +2587,7 @@
 
   // The stretches of one word box in front of a video, probed in columns half a line high, so a
   // word that runs off the video or under an opaque element counts only for the part in front.
-  function wordPiecesOverVideo(element, rect, add) {
+  function wordPiecesOverVideo(element, rect, rootRect, add) {
     const columns = Math.max(
       1,
       Math.min(FACE_PROBE_MAX_COLUMNS, Math.round((2 * rect.width) / rect.height)),
@@ -2234,7 +2597,9 @@
     let run = null;
     for (let column = 0; column <= columns; column++) {
       const video =
-        column < columns ? videoBeneathTextAt(element, rect.left + (column + 0.5) * step, y) : null;
+        column < columns
+          ? videoBeneathTextAt(element, rect.left + (column + 0.5) * step, y, rootRect)
+          : null;
       if (run && run.video !== video) {
         add(run.video, {
           x: round(rect.left + run.from * step),
@@ -2294,7 +2659,7 @@
       else piecesByVideo.set(video, [piece]);
     };
     for (const { rects } of wordClientRects(element)) {
-      for (const rect of rects) wordPiecesOverVideo(element, rect, add);
+      for (const rect of rects) wordPiecesOverVideo(element, rect, rootRect, add);
     }
     const candidates = [];
     for (const [video, wordRects] of piecesByVideo) {
@@ -2309,6 +2674,228 @@
       });
     }
     return candidates;
+  }
+
+  // graphic_over_face: the cards and pictures painted in front of an opaque video, as the cells of a
+  // grid over what the video shows. Node measures them against the faces, as it does the words.
+  const FACE_GRID_CELLS = 48;
+  // One graphic over this much of the video is a cutaway, and hides the speaker on purpose.
+  const CUTAWAY_SHARE = 0.75;
+
+  function anyLayer(element, isEnd, test) {
+    for (let current = element; current && !isEnd(current); current = current.parentElement) {
+      if (test(getComputedStyle(current))) return true;
+    }
+    return false;
+  }
+
+  function isBlurred(video, root) {
+    return anyLayer(
+      video,
+      (layer) => layer === root,
+      ({ filter }) => (filter || "").includes("blur("),
+    );
+  }
+
+  // A blended graphic lets the video through, however solid its own colour is.
+  function isBlended(element, video) {
+    return anyLayer(
+      element,
+      (layer) => layer.contains(video),
+      ({ mixBlendMode }) => !!mixBlendMode && mixBlendMode !== "normal",
+    );
+  }
+
+  // Unlike an <img>, a CSS picture's clear parts cannot be read. Only a JPEG is known to have none.
+  function mayHaveClearParts(element) {
+    const { backgroundImage, backgroundColor } = getComputedStyle(element);
+    if (element.tagName === "IMG" || !(backgroundImage || "").includes("url(")) return false;
+    return (
+      !/\.jpe?g\b|data:image\/jpeg/i.test(backgroundImage) && colorAlpha(backgroundColor) <= 0.6
+    );
+  }
+
+  function mayCoverVideo(hit, video) {
+    const media = authoredElement(hit);
+    if (hasIgnoreFlag(hit) || media.closest("[data-layout-allow-on-face]")) return false;
+    if (media.tagName !== "VIDEO") return !mayHaveClearParts(hit);
+    // A cutout repaints the speaker, and a copy of the take over its own backdrop shows the face again.
+    return faceVideoKind(media) === "opaque" && media.currentSrc !== video.currentSrc;
+  }
+
+  function stopAlphas(layer) {
+    return (layer.match(new RegExp(`${COLOR_FN}|transparent`, "gi")) ?? []).map(stopAlpha);
+  }
+
+  // A scrim or a vignette: every layer of its background is a gradient that fades out.
+  function isScrim(element) {
+    const { backgroundImage, backgroundColor } = getComputedStyle(element);
+    if (RASTER_TAGS.has(element.tagName) || !(backgroundImage || "").includes("gradient("))
+      return false;
+    const fades = (layer) =>
+      layer.includes("gradient(") && stopAlphas(layer).some((stop) => stop <= 0.2);
+    return colorAlpha(backgroundColor) <= 0.6 && splitTopLevelCommas(backgroundImage).every(fades);
+  }
+
+  // Every graphic that hides this point of the video, the front one first.
+  function graphicsOverVideoAt(video, x, y, counts = () => true) {
+    const graphics = [];
+    for (const hit of document.elementsFromPoint(x, y)) {
+      if (authoredElement(hit) === video) return graphics;
+      if (!counts(hit) || !isOpaqueOccluder(hit, x, y, video)) continue;
+      if (hit.contains(video)) return [];
+      // A cutout repaints the speaker over whatever is beneath it.
+      const media = authoredElement(hit);
+      if (media.tagName === "VIDEO" && faceVideoKind(media) === "cutout") return graphics;
+      if (!isScrim(hit) && !isBlended(hit, video)) graphics.push(hit);
+    }
+    return [];
+  }
+
+  // The panel a chip, an icon or a photo sits on, so one card is one graphic.
+  function wholeGraphic(element, video, rootRect) {
+    let whole = element;
+    for (
+      let current = element.parentElement;
+      current && !current.contains(video);
+      current = current.parentElement
+    ) {
+      if (!hasOpaqueBackground(getComputedStyle(current)) || isScrim(current)) continue;
+      if (!fillsCanvas(current, rootRect) || hidesWholly(current)) whole = current;
+    }
+    return whole;
+  }
+
+  // A scene, also while it slides or wipes in, or a shade over the whole picture. Never a card.
+  function fillsCanvas(element, rootRect) {
+    const { width, height } = element.getBoundingClientRect();
+    const share = (width * height) / (rootRect.width * rootRect.height);
+    return element.tagName !== "CANVAS" && share >= COVER_CANVAS_SHARE;
+  }
+
+  // Whether nothing shows through anywhere, where hasOpaqueBackground asks for the strongest part.
+  function hidesWholly(element) {
+    if (element.tagName === "VIDEO") return faceVideoKind(element) !== "cutout";
+    if (RASTER_TAGS.has(element.tagName)) return true;
+    const style = getComputedStyle(element);
+    if (style.backgroundClip === "text" || hasMaskValue(style.maskImage)) return false;
+    if (style.mixBlendMode && style.mixBlendMode !== "normal") return false;
+    if (opacityChain(element) < OCCLUDING_ALPHA) return false;
+    const image = style.backgroundImage || "";
+    const solid = (layer) =>
+      layer.includes("gradient(") && stopAlphas(layer).every((stop) => stop > 0.6);
+    return (
+      colorAlpha(style.backgroundColor) > 0.6 ||
+      image.includes("url(") ||
+      splitTopLevelCommas(image).some(solid)
+    );
+  }
+
+  // Each graphic in front, with the runs of cells it covers. None once a graphic at any depth is a cutaway.
+  function graphicCellsOver(
+    video,
+    box,
+    rootRect,
+    gridCells = FACE_GRID_CELLS,
+    hitsAt = graphicsOverVideoAt,
+  ) {
+    const size = Math.max(box.width, box.height) / gridCells;
+    const columns = Math.max(1, Math.round(box.width / size));
+    const rows = Math.max(1, Math.round(box.height / size));
+    const width = box.width / columns;
+    const height = box.height / rows;
+    const layers = new Map();
+    const inFront = new Map();
+    const layerOf = (hit) => {
+      const element = wholeGraphic(authoredElement(hit), video, rootRect);
+      const known = layers.get(element);
+      if (known) return known;
+      const full = fillsCanvas(element, rootRect);
+      const layer = { element, full, solid: hidesWholly(element), cells: 0 };
+      layers.set(element, layer);
+      return layer;
+    };
+    for (let row = 0; row < rows; row++) {
+      let last = null;
+      for (let column = 0; column < columns; column++) {
+        const x = box.x + (column + 0.5) * width;
+        const y = box.y + (row + 0.5) * height;
+        const hits = mayHitForeign(video, x, y) ? hitsAt(video, x, y) : [];
+        const stack = hits.map(layerOf);
+        for (const layer of new Set(stack)) layer.cells += 1;
+        const onScene = stack.some(({ full, solid }) => full && solid);
+        const front = hits.findIndex((hit, at) => !stack[at].full && mayCoverVideo(hit, video));
+        const graphic = !onScene && stack[front]?.element;
+        if (graphic && last?.graphic === graphic) last.run.width += width;
+        else if (graphic) {
+          const run = { x: box.x + column * width, y: box.y + row * height, width, height };
+          inFront.set(graphic, [...(inFront.get(graphic) ?? []), run]);
+          last = { graphic, run };
+        } else last = null;
+      }
+    }
+    const isCutaway = [...layers.values()].some(
+      ({ solid, cells }) => solid && cells >= CUTAWAY_SHARE * rows * columns,
+    );
+    return isCutaway ? new Map() : inFront;
+  }
+
+  function graphicsOverVideoCandidates(video, root, rootRect) {
+    if (!isVisibleElement(video, OCCLUDING_ALPHA) || isBlurred(video, root)) return [];
+    const placement = videoPlacement(video, rootRect);
+    if (!placement || !placement.src) return [];
+    const graphics = graphicCellsOver(video, placement.box, rootRect);
+    if (graphics.size === 0 || faceVideoKind(video) !== "opaque") return [];
+    return [...graphics].map(([element, runs]) => ({
+      ...candidateAnchor(element),
+      kind: "graphic",
+      element,
+      text: textContentFor(element, true),
+      rect: toRect(element.getBoundingClientRect()),
+      wordRects: runs.map((run) => ({
+        x: round(run.x),
+        y: round(run.y),
+        width: round(run.width),
+        height: round(run.height),
+      })),
+      video: placement,
+    }));
+  }
+
+  // What but another video is in front of part of a video, read without a decoded frame.
+  function graphicsInFront(root, rootRect) {
+    const inFront = (video, x, y) =>
+      graphicsOverVideoAt(video, x, y, ({ tagName }) => tagName !== "VIDEO");
+    return Array.from(root.querySelectorAll("video")).flatMap((video) => {
+      if (!isVisibleElement(video, OCCLUDING_ALPHA)) return [];
+      const rect = onCanvasRect(video, rootRect);
+      if (!rect) return [];
+      const box = { x: rect.left, y: rect.top, width: rect.width, height: rect.height };
+      return [...graphicCellsOver(video, box, rootRect, 16, inFront).keys()].map((graphic) => {
+        const { top, height } = graphic.getBoundingClientRect();
+        return { selector: uniqueSelectorFor(graphic), middle: top + height / 2 };
+      });
+    });
+  }
+
+  function overVideoCandidates(elements, root, rootRect) {
+    if (typeof document.elementsFromPoint !== "function") return [];
+    const videos = Array.from(root.querySelectorAll("video"));
+    const videoRects = videos.map((video) => video.getBoundingClientRect());
+    const graphics = videos.flatMap((video) => graphicsOverVideoCandidates(video, root, rootRect));
+    const texts = elements
+      .filter((element) => hasOwnTextCandidate(element))
+      .flatMap((element) =>
+        textOverVideoCandidates(element, videoRects, rootRect).map((candidate) => {
+          const card = graphics.find(
+            (graphic) =>
+              graphic.element.contains(element) &&
+              graphic.video.selector === candidate.video.selector,
+          );
+          return card ? { ...candidate, card: card.selector } : candidate;
+        }),
+      );
+    return [...texts, ...graphics.map(({ element: _element, ...candidate }) => candidate)];
   }
 
   // canvas_covered: an opaque element over most of the canvas with every other painted clip beneath it.
@@ -2557,8 +3144,7 @@
     // Vendor computed-style props are read by property (camelCase), matching
     // the rest of this script; `webkitTextFillColor` computes to `color` when
     // unset, so it is the effective fill directly.
-    const fill = cs.webkitTextFillColor || cs.color;
-    if (colorAlpha(fill) > 0.05) return null;
+    if (textFillAlpha(cs) > 0.05) return null;
     if (
       Number.parseFloat(cs.webkitTextStrokeWidth) > 0 &&
       colorAlpha(cs.webkitTextStrokeColor) > 0.05
@@ -3659,10 +4245,7 @@
     const matteResults = new Map();
     videoAlphaFrames = new Map();
     faceVideoKinds = new Map();
-    const overVideo = [];
-    const videoRects = Array.from(root.querySelectorAll("video"), (video) =>
-      video.getBoundingClientRect(),
-    );
+    let overVideo = [];
 
     const restoreHits = restoreHitTesting(root);
     try {
@@ -3682,8 +4265,13 @@
         }
         const invisible = invisibleTextIssue(element, time);
         if (invisible) issues.push(invisible);
-        overVideo.push(...textOverVideoCandidates(element, videoRects, rootRect));
       }
+      // Its own copy: what this pass cannot read is no issue of the text audit.
+      const alphaFrames = videoAlphaFrames;
+      videoAlphaFrames = new Map(alphaFrames);
+      if (!options || options.faces !== false)
+        overVideo = overVideoCandidates(elements, root, rootRect);
+      videoAlphaFrames = alphaFrames;
       issues.push(...textOverLineIssues(root, rootRect, elements, occludedElements, time));
       const covered = canvasCoveredIssue(root, rootRect, elements, time);
       if (covered) issues.push(covered);
@@ -3710,6 +4298,34 @@
   // and each video's frame is read once.
   window.__hyperframesTextOverVideo = function collectTextOverVideo(options) {
     return options && options.time === textOverVideo.time ? textOverVideo.candidates : [];
+  };
+
+  function withHitIndex(read) {
+    const root =
+      document.querySelector("[data-composition-id][data-width][data-height]") ||
+      document.querySelector("[data-composition-id]") ||
+      document.body;
+    const restoreHits = restoreHitTesting(root);
+    try {
+      hitIndex = buildHitIndex();
+      return read(root, rootRectFor(root));
+    } finally {
+      hitIndex = null;
+      restoreHits();
+    }
+  }
+
+  // The same candidates at a time the full audit does not visit.
+  window.__hyperframesOverVideoNow = function collectOverVideoNow() {
+    videoAlphaFrames = new Map();
+    faceVideoKinds = new Map();
+    return withHitIndex((root, rootRect) =>
+      overVideoCandidates(visibleElementsIn(root), root, rootRect),
+    );
+  };
+
+  window.__hyperframesGraphicsInFront = function graphicsInFrontNow() {
+    return typeof document.elementsFromPoint === "function" ? withHitIndex(graphicsInFront) : [];
   };
 
   // Reruns only the overlap detector (same threshold, no new surface) on a fine grid for the dense motion re-sampling pass.

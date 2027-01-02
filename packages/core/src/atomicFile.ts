@@ -87,7 +87,7 @@ export function replaceFileAtomically(
   content: string | Uint8Array,
   mode?: number,
   operations: SiblingFileSystem & Pick<typeof fs, "renameSync"> = fs,
-  options?: { durable?: boolean },
+  options?: { durable?: boolean; beforeRename?: () => undefined },
 ): void {
   traceWrite(filePath, content);
   refuseReadOnly(filePath);
@@ -97,7 +97,13 @@ export function replaceFileAtomically(
     content,
     mode,
     operations,
-    (tempPath) => renameWithRetry(tempPath, filePath, { rename: operations.renameSync }),
+    (tempPath) =>
+      renameWithRetry(tempPath, filePath, {
+        rename(from, to) {
+          options?.beforeRename?.();
+          operations.renameSync(from, to);
+        },
+      }),
     options?.durable === true,
   );
 }
@@ -108,7 +114,7 @@ export async function replaceFileAtomicallyAsync(
   content: string | Uint8Array,
   mode?: number,
   operations: AsyncAtomicFileSystem = fsp,
-  options?: { durable?: boolean },
+  options?: { durable?: boolean; beforeRename?: () => Promise<void> },
 ): Promise<void> {
   const durable = options?.durable !== false;
   traceWrite(filePath, content);
@@ -116,7 +122,12 @@ export async function replaceFileAtomicallyAsync(
   const tempPath = await writeTempSiblingAsync(filePath, content, mode, operations, durable);
   try {
     if (mode !== undefined) await operations.chmod(tempPath, mode);
-    await renameWithRetryAsync(tempPath, filePath, { rename: operations.rename });
+    await renameWithRetryAsync(tempPath, filePath, {
+      async rename(from, to) {
+        if (options?.beforeRename) await options.beforeRename();
+        await operations.rename(from, to);
+      },
+    });
   } catch (error) {
     await operations.unlink(tempPath).catch(() => undefined);
     throw error;
@@ -413,6 +424,12 @@ export function createStagingDir(parent: string, prefix: string): string {
   const long = toWin32LongPath(requested);
   const created = fs.mkdtempSync(long);
   return long === requested ? created : withoutAddedLongPrefix(created);
+}
+
+export async function createStagingDirAsync(parent: string, prefix: string): Promise<string> {
+  const requested = join(parent, prefix + randomBytes(12).toString("hex"));
+  await fsp.mkdir(toWin32LongPath(requested));
+  return requested;
 }
 
 function withoutAddedLongPrefix(path: string): string {

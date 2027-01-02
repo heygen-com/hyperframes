@@ -1,8 +1,14 @@
 ---
-title: "Reuse a design with variables"
+title: "Make personalized videos from one template with variables"
 sidebarTitle: "Variables"
-description: "Change approved text, colors, media, and choices without rebuilding the composition."
+description: "Make many personalized videos from one HyperFrames template: declare what changes (names, logos, colors, clips) as variables, then render one MP4 per data row with --batch."
 ---
+
+To make many personalized videos from one template, declare the parts that
+change as variables, such as a customer's name, logo, color, or clip, then render
+once per data row with `npx hyperframes render --batch rows.json`. Each row
+becomes its own MP4, rendered on your computer. For large runs, render the same
+template [on AWS Lambda](/deploy/templates-on-lambda).
 
 Variables expose the parts of a composition that are meant to change. One
 customer card can accept a different name, logo, color, and plan while keeping
@@ -130,7 +136,9 @@ Use direct bindings for the normal cases:
 - `data-var-text` replaces the element’s own text.
 - `data-var-src` replaces an image, video, audio, or source URL.
 - Scalar variables are available as CSS custom properties such as
-  `var(--accent)`.
+  `var(--accent)`. Write titles as plain text. CSS custom properties can contain
+  CSS escapes. For the original text, use `data-var-text` or
+  `window.__hyperframes.getVariables()`.
 
 Use `window.__hyperframes.getVariables()` only when the result needs conditions,
 loops, or derived values:
@@ -171,7 +179,8 @@ npx hyperframes render \
 
 The film takes the length and the sound of the clip you pass, not the
 placeholder's. A 3 second placeholder swapped for a 5 second clip renders 5
-seconds, and that clip's sound is mixed once.
+seconds, and that clip's sound is mixed once. If you bind a `<source>` inside
+a `<video>`, the selected file plays at the volume set on the video.
 
 Limits:
 
@@ -210,7 +219,7 @@ data-variable-values='{"title":"Enterprise","accent":"#22c55e"}'
 
 Both instances keep the same source and receive different content.
 
-## Advanced: render a version from data
+## Render personalized videos from data
 
 Override top-level values from the CLI:
 
@@ -244,6 +253,11 @@ npx hyperframes render \
   --strict-variables \
   --output "renders/{name}.mp4"
 ```
+
+With `--strict-variables`, every key in a row must be a declared variable,
+including `name`, which here only names the file. Add
+`{"id":"name","type":"string","label":"Output file name","default":"default"}`
+to the declaration, or the batch stops before anything renders.
 
 Every output stays inside the folder written before the first placeholder
 (`renders/` here). A row value may name a subfolder of it, but a value that

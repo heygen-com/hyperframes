@@ -37,9 +37,11 @@ import { parseMutable } from "./engine/model.js";
 import type { ParsedDocument } from "./engine/model.js";
 import { applyOp, validateOp, type MutationResult } from "./engine/mutate.js";
 import {
+  createClipTimingResolver,
   getGsapScripts,
   resolveScoped,
   declarationCarriers,
+  getChildNodeIndex,
   getSiblingIndex,
 } from "./engine/model.js";
 import { extractGsapLabels } from "@hyperframes/core/gsap-parser-acorn";
@@ -51,7 +53,6 @@ import {
   parseHTMLContent,
   stripEmbeddedRuntimeScripts,
 } from "@hyperframes/core/compiler/html-document";
-import { readClipTiming, type ClipTiming } from "@hyperframes/core/composition-contract";
 import {
   readDeclaredDefaults,
   validateVariables,
@@ -370,9 +371,13 @@ class CompositionImpl implements Composition {
     const seen = new Set<string>();
     let scanIncomplete = false;
     const freshCache = new Map<string, ReturnType<typeof scanVariableUsage>>();
-    // Inline scripts only — external src scripts aren't part of the document model.
+    // Inline scripts only: a script file isn't part of the document model, and one of the film's own may read variables.
     for (const script of Array.from(this.parsed.document.querySelectorAll("script"))) {
-      if (script.getAttribute("src")) continue;
+      const src = script.getAttribute("src");
+      if (src) {
+        if (!/^\s*(?:https?:)?\/\//i.test(src)) scanIncomplete = true;
+        continue;
+      }
       const text = script.textContent ?? "";
       // Direct global reads (window.__hfVariables / __hfVariablesByComp) are
       // invisible to the getVariables() scanner — the report must degrade to
@@ -470,31 +475,9 @@ class CompositionImpl implements Composition {
       this._gsapLabelCache = scripts.length ? { scripts: [...scripts], labels: allLabels } : null;
     }
 
-    // refId resolves as a bare hf-id (top level first), unlike the runtime's
-    // composition-scoped `id` lookup. The shared contract owns parsing, canonical
-    // duration preference, clamping, and legacy data-end; this adapter only supplies lookup.
-    const timingCache = new Map<Element, ClipTiming>();
-    const visiting = new Set<Element>();
-    const resolveTiming = (el: Element): ClipTiming => {
-      const cached = timingCache.get(el);
-      if (cached) return cached;
-      if (visiting.has(el)) return readClipTiming(el);
-      visiting.add(el);
-      try {
-        const timing = readClipTiming(el, {
-          resolveReferenceEnd: (refId) => {
-            const target = resolveScoped(this.parsed.document, refId);
-            if (!target) return null;
-            const targetTiming = resolveTiming(target);
-            return targetTiming.end ?? targetTiming.start;
-          },
-        });
-        timingCache.set(el, timing);
-        return timing;
-      } finally {
-        visiting.delete(el);
-      }
-    };
+    // The shared contract owns parsing, canonical duration preference, clamping, and legacy
+    // data-end; this adapter only supplies the lookup of a referenced clip.
+    const resolveTiming = createClipTimingResolver(this.parsed.document);
 
     const result: Record<HfId, ElementTimingSnapshot> = {};
     const elements = this.getElements();
@@ -924,7 +907,7 @@ class CompositionImpl implements Composition {
         overrides[key] = {
           ...value,
           siblingIndex: getSiblingIndex(el),
-          childNodeIndex: Array.from(el.parentElement.childNodes).indexOf(el),
+          childNodeIndex: getChildNodeIndex(el),
         };
       }
     }

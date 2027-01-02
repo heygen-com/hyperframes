@@ -6,6 +6,8 @@
  */
 
 import { describe, it, expect } from "vitest";
+import { parseGsapScriptAcorn } from "@hyperframes/core/gsap-parser-acorn";
+import { openComposition } from "../index.js";
 import { parseMutable } from "./model.js";
 import { applyOp, validateOp } from "./mutate.js";
 import { applyPatchesToDocument } from "./apply-patches.js";
@@ -152,6 +154,32 @@ window.__timelines["t"] = tl;`;
     });
     expect(r.ok).toBe(false);
     if (!r.ok) expect(r.code).toBe("E_TARGET_SHARED");
+  });
+
+  it("unrollDynamicAnimations → E_TARGET_CHAINED for a loop tween with a tween chained to it", () => {
+    const script = `var tl = gsap.timeline({ paused: true });
+["[data-hf-id=\\"hf-box\\"]", "#b"].forEach(function (sel) { tl.to(sel, { x: 100 }, 1).to("#c", { y: 5 }, 2); });
+window.__timelines["t"] = tl;`;
+    const r = validateOp(fresh(script), {
+      type: "unrollDynamicAnimations",
+      animationId: "#b-to-1000-position",
+      elements: [{ selector: "#b", keyframes: [] }],
+    });
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.code).toBe("E_TARGET_CHAINED");
+  });
+
+  it("unrollDynamicAnimations → E_TARGET_CHAINED for a concise-arrow tween inside a promise chain", () => {
+    const script = `var tl = gsap.timeline({ paused: true });
+Promise.resolve().then(() => tl.to(".dot", { opacity: 1, duration: 1 }, 0)).then(() => tl.to("#sib", { x: 1 }, 2));
+window.__timelines["t"] = tl;`;
+    const r = validateOp(fresh(script), {
+      type: "unrollDynamicAnimations",
+      animationId: ".dot-to-0-visual",
+      elements: [{ selector: "#b", keyframes: [] }],
+    });
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.code).toBe("E_TARGET_CHAINED");
   });
 
   it("addLabel → ok:true", () => {
@@ -898,6 +926,187 @@ window.__timelines["t"] = tl;`;
     expect(newScript).not.toContain("x: 100");
     expect(newScript).not.toContain("x: 200");
   });
+
+  it("strips tweens whose ids collide", () => {
+    const parsed = fresh(`var tl = gsap.timeline({ paused: true });
+tl.addLabel("scene", 1).addLabel("scene-2", 3);
+tl.to("#hf-box", { x: 1, opacity: 0 }, "scene");
+tl.to("#hf-box", { x: 1, opacity: 1 }, "scene");
+tl.to("#hf-box", { x: 3, opacity: 1 }, "scene-2");`);
+    applyOp(parsed, { type: "removeElement", target: "hf-box" });
+    expect(getScript(parsed)).not.toContain("hf-box");
+  });
+
+  it("strips the tweens of every element inside a removed group, but not one a loop repeats", () => {
+    const parsed = parseMutable(`<div data-hf-id="hf-stage" data-hf-root>
+  <div data-hf-id="hf-group"><p data-hf-id="hf-a"></p><p data-hf-id="hf-b"></p></div>
+  <p data-hf-id="hf-keep"></p>
+  <script>var tl = gsap.timeline({ paused: true });
+for (const at of [3, 4]) tl.to("#hf-a", { x: 7 }, at);
+tl.to("[data-hf-id='hf-group']", { x: 1 }, 0);
+tl.to("#hf-a", { x: 2 }, 0).to("#hf-keep", { x: 3 }, 1).to('[data-hf-id="hf-b"]', { x: 4 }, 2);
+tl.to("#hf-a", { x: 5 }, 0).to("#hf-b", { x: 6 }, 1);
+window.__timelines["t"] = tl;</script>
+</div>`);
+    applyOp(parsed, { type: "removeElement", target: "hf-group" });
+    expect(getScript(parsed).split("\n").filter(Boolean)).toEqual([
+      "var tl = gsap.timeline({ paused: true });",
+      'for (const at of [3, 4]) tl.to("#hf-a", { x: 7 }, at);',
+      'tl.to("#hf-keep", { x: 3 }, 1);',
+      'window.__timelines["t"] = tl;',
+    ]);
+  });
+
+  function extractScript(html: string): string {
+    return /<script>([\s\S]*?)<\/script>/i.exec(html)?.[1] ?? "";
+  }
+
+  function startOf(html: string, selector: string): number | undefined {
+    return parseGsapScriptAcorn(extractScript(html)).animations.find(
+      (a) => a.targetSelector === selector,
+    )?.resolvedStart;
+  }
+
+  it("removes a DOM-id tween when later animations have explicit numeric start times", async () => {
+    const film = `<div data-hf-id="hf-root" data-composition-id="main">
+  <h1 id="title" data-hf-id="hf-t">Title</h1>
+  <p id="sub" data-hf-id="hf-s">Sub</p>
+</div>
+<script>const tl = gsap.timeline({ paused: true });
+tl.from("#title", { opacity: 0, duration: 1 }, 0);
+tl.from("#sub", { opacity: 0, duration: 1 }, 1);
+window.__timelines = { main: tl };</script>`;
+
+    const comp = await openComposition(film);
+    comp.removeElement("hf-t");
+    const serialized = comp.serialize();
+    expect(serialized).not.toContain('id="title"');
+    expect(serialized).not.toContain("#title");
+    expect(startOf(serialized, "#sub")).toBe(1);
+
+    comp.undo();
+    expect(comp.serialize()).toContain('id="title"');
+    expect(comp.serialize()).toContain("#title");
+  });
+
+  it("keeps a DOM-id tween when removing it would shift a consecutive implicit tween", async () => {
+    const film = `<div data-hf-id="hf-root" data-composition-id="main">
+  <h1 id="title" data-hf-id="hf-t">Title</h1>
+  <p id="sub" data-hf-id="hf-s">Sub</p>
+</div>
+<script>const tl = gsap.timeline({ paused: true });
+tl.from("#title", { opacity: 0, duration: 1 });
+tl.from("#sub", { opacity: 0, duration: 1 });
+window.__timelines = { main: tl };</script>`;
+
+    const comp = await openComposition(film);
+    comp.removeElement("hf-t");
+    const serialized = comp.serialize();
+    expect(serialized).not.toContain('id="title"');
+    expect(serialized).toContain("#title");
+    expect(startOf(serialized, "#sub")).toBe(1);
+  });
+
+  it.each([
+    [
+      "relative offset",
+      `tl.from("#title", { opacity: 0, duration: 1 }, 0);\ntl.from("#sub", { opacity: 0, duration: 1 }, "<");`,
+    ],
+    [
+      "label and exponent offset",
+      `tl.addLabel("intro", 2);\ntl.from("#title", { opacity: 0, duration: 1 }, "-=1e-1");\ntl.from("#sub", { opacity: 0, duration: 1 });`,
+    ],
+  ])("keeps a DOM-id tween when the timeline uses %s", async (_, body) => {
+    const comp = await openComposition(`<div data-hf-id="hf-root" data-composition-id="main">
+  <h1 id="title" data-hf-id="hf-t">Title</h1>
+  <p id="sub" data-hf-id="hf-s">Sub</p>
+</div>
+<script>const tl = gsap.timeline({ paused: true });
+${body}
+window.__timelines = { main: tl };</script>`);
+    comp.removeElement("hf-t");
+    expect(comp.serialize()).toContain(`tl.from("#title"`);
+  });
+
+  it("keeps a DOM-id tween while a surviving element shares that id, and removes it when all go", async () => {
+    const film = `<div data-hf-id="hf-root" data-composition-id="main">
+  <h1 id="title" data-hf-id="hf-t1">First</h1>
+  <h2 id="title" data-hf-id="hf-t2">Second</h2>
+</div>
+<script>const tl = gsap.timeline({ paused: true });
+tl.from("#title", { opacity: 0, duration: 1 }, 0);
+window.__timelines = { main: tl };</script>`;
+
+    const comp = await openComposition(film);
+    comp.removeElement("hf-t1");
+    expect(comp.serialize()).toContain("#title");
+
+    comp.removeElement("hf-t2");
+    expect(comp.serialize()).not.toContain("#title");
+
+    const batch = await openComposition(film);
+    batch.dispatch({ type: "removeElement", target: ["hf-t1", "hf-t2"] });
+    expect(batch.serialize()).not.toContain("#title");
+  });
+
+  it("keeps multi-target tweens that still target a surviving element", async () => {
+    const film = `<div data-hf-id="hf-root" data-composition-id="main">
+  <h1 id="title" data-hf-id="hf-t">Title</h1>
+  <p id="sub" data-hf-id="hf-s">Sub</p>
+</div>
+<script>const tl = gsap.timeline({ paused: true });
+tl.from("#title, #sub", { opacity: 0, duration: 1 }, 0);
+tl.to(["#title", "#sub"], { y: 10, duration: 1 }, 1);
+window.__timelines = { main: tl };</script>`;
+
+    const comp = await openComposition(film);
+    comp.removeElement("hf-t");
+    const script = extractScript(comp.serialize());
+    expect(script).toContain('"#title, #sub"');
+    expect(script).toContain('["#title", "#sub"]');
+  });
+
+  it("keeps the last tween of a repeating timeline, which sets the length of each pass", async () => {
+    const film = (config: string) => `<div data-hf-id="hf-root" data-composition-id="main">
+  <h1 id="title" data-hf-id="hf-t">Title</h1>
+  <p id="sub" data-hf-id="hf-s">Sub</p>
+</div>
+<script>const tl = gsap.timeline(${config});
+tl.from("#sub", { opacity: 0, duration: 1 }, 0);
+tl.from("#title", { opacity: 0, duration: 1 }, 4);
+window.__timelines = { main: tl };</script>`;
+
+    const repeating = await openComposition(film("{ paused: true, repeat: 2 }"));
+    repeating.removeElement("hf-t");
+    expect(extractScript(repeating.serialize())).toContain("#title");
+
+    const once = await openComposition(film("{ paused: true }"));
+    once.removeElement("hf-t");
+    expect(extractScript(once.serialize())).not.toContain("#title");
+  });
+
+  it("removes top-level DOM-id tween even when a sub-composition with its own script uses the same id", async () => {
+    const film = `<div data-hf-id="hf-root" data-composition-id="main">
+  <h1 id="title" data-hf-id="hf-t">Main Title</h1>
+  <div data-hf-id="hf-scene" data-composition-id="scene">
+    <h1 id="title" data-hf-id="hf-st">Scene Title</h1>
+    <script>const tl = gsap.timeline({ paused: true });
+tl.from("#title", { opacity: 0, duration: 1 }, 0);
+window.__timelines = { scene: tl };</script>
+  </div>
+  <script>const tl = gsap.timeline({ paused: true });
+tl.from("#title", { opacity: 0, duration: 1 }, 0);
+window.__timelines = { main: tl };</script>
+</div>`;
+
+    const comp = await openComposition(film);
+    comp.removeElement("hf-t");
+    const serialized = comp.serialize();
+    const scripts = [...serialized.matchAll(/<script>([\s\S]*?)<\/script>/gi)].map((m) => m[1]!);
+    expect(scripts).toHaveLength(2);
+    expect(scripts[0]).toContain("#title");
+    expect(scripts[1]).not.toContain("#title");
+  });
 });
 
 // ─── GSAP ops on composition with no script block ────────────────────────────
@@ -1340,4 +1549,17 @@ describe("addWithKeyframes / replaceWithKeyframes — handler self-guards", () =
     });
     expect(right.forward.length).toBeGreaterThan(0);
   });
+});
+
+it("removes tweens targeting nested template content with its wrapper", () => {
+  const parsed = parseMutable(`<div data-composition-id="main" data-hf-id="stage">
+    <div data-hf-id="wrapper">
+      <div data-composition-id="scene"></div>
+      <template id="scene-template"><div data-composition-id="scene" data-hf-id="hf-box"></div></template>
+    </div>
+    <script>${GSAP_SCRIPT}</script>
+  </div>`);
+  const { forward } = applyOp(parsed, { type: "removeElement", target: "wrapper" });
+  expect(forward[0]?.op).toBe("remove");
+  expect(getScript(parsed)).not.toContain("hf-box");
 });

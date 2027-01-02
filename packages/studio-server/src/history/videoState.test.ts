@@ -1,5 +1,8 @@
 import {
+  linkSync,
   mkdtempSync,
+  renameSync,
+  existsSync,
   mkdirSync,
   readFileSync,
   realpathSync,
@@ -7,11 +10,15 @@ import {
   writeFileSync,
   symlinkSync,
   readdirSync,
+  statSync,
+  utimesSync,
 } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { tmpdir } from "node:os";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as atomicFile from "@hyperframes/core/atomic-file";
+import * as safePath from "../helpers/safePath.js";
+import * as blobStore from "./blobStore.js";
 import { openProjectHistory, type ProjectHistory } from "./projectHistory.js";
 import {
   recordRenderSuccess,
@@ -20,6 +27,7 @@ import {
   recordArtifact,
   recordArtifacts,
   forgetRecordedArtifacts,
+  writeHistoryState,
   type VideoState,
 } from "./videoState.js";
 
@@ -48,6 +56,7 @@ async function fixture(options = {}) {
   });
   return {
     projectDir,
+    historyRoot: join(root, "history"),
     get history() {
       return history;
     },
@@ -93,6 +102,52 @@ describe("video state", () => {
     const count = Object.keys(read(f.projectDir).revisions).length;
     await f.history.flush();
     expect(Object.keys(read(f.projectDir).revisions)).toHaveLength(count);
+  });
+
+  it("captures a revision without reading unchanged footage, and still sees it replaced", async () => {
+    const f = await fixture();
+    const footage = join(f.projectDir, "footage.mp4");
+    const old = new Date(Math.floor(Date.now() / 1000 - 60) * 1000);
+    const putFootage = (fill: string) => {
+      writeFileSync(footage, Buffer.alloc(3 * 1024 ** 2, fill));
+      utimesSync(footage, old, old);
+    };
+    const hash = vi.spyOn(blobStore, "hashFile");
+    const capture = async () => {
+      hash.mockClear();
+      const { fingerprint } = await beginArtifactCapture(f.projectDir, f.historyRoot);
+      return { fingerprint, read: hash.mock.calls.map(([path]) => basename(path)) };
+    };
+    putFootage("a");
+    await f.history.checkpoint();
+    // At once, as a command does: history confirms a file it read only seconds later.
+    expect((await capture()).read).toEqual(["index.html"]);
+    const before = await capture();
+
+    putFootage("b");
+    const after = await capture();
+
+    expect(statSync(footage).mtimeMs).toBe(old.getTime());
+    expect(after.read).toContain("footage.mp4");
+    expect(after.fingerprint).not.toBe(before.fingerprint);
+  });
+
+  it("still knows its unchanged footage after the project folder moves", async () => {
+    const f = await fixture();
+    writeFileSync(join(f.projectDir, "footage.mp4"), Buffer.alloc(3 * 1024 ** 2, "a"));
+    await f.history.checkpoint();
+    const moved = `${f.projectDir}-moved`;
+    await f.history.close();
+    renameSync(f.projectDir, moved);
+    const history = await openProjectHistory({ projectDir: moved, historyRoot: f.historyRoot });
+    cleanups.push(() => history.close());
+    await history.checkpoint();
+    const hash = vi.spyOn(blobStore, "hashFile");
+    hash.mockClear();
+
+    await beginArtifactCapture(moved, f.historyRoot);
+
+    expect(hash.mock.calls.map(([path]) => basename(path))).toEqual(["index.html"]);
   });
 
   it("merges concurrent artifacts and history updates and retains records on restart", async () => {
@@ -215,6 +270,90 @@ describe("video state", () => {
     const state = read(f.projectDir);
     expect(state.snapshots.revisions[revision] ?? []).toEqual([]);
     expect(state.snapshots.latest).toBeNull();
+  });
+
+  it("leaves repeated history writes alone only once the backup matches", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-repeat-history-"));
+    cleanups.push(async () => rmSync(dir, { recursive: true, force: true }));
+    const state = join(dir, ".hyperframes/video-state.json");
+    const backup = `${state}.bak`;
+    const save = (hash: string) => {
+      const files = new Map([["café-\uFFFD.mp4", hash]]);
+      return writeHistoryState(dir, "history", join(dir, "history"), [], files, files);
+    };
+
+    await save("aa");
+    const first = readFileSync(state);
+    await save("bb");
+    const current = readFileSync(state);
+    expect(current).not.toEqual(first);
+    expect(readFileSync(backup)).toEqual(first);
+
+    await save("bb");
+    expect(readFileSync(backup)).toEqual(current);
+    const old = new Date("2000-01-01T00:00:00Z");
+    for (const file of [state, backup]) utimesSync(file, old, old);
+    await save("bb");
+    for (const file of [state, backup]) expect(statSync(file).mtimeMs).toBe(old.getTime());
+
+    const alias = join(dir, "linked-state");
+    linkSync(state, alias);
+    await save("bb");
+    writeFileSync(alias, "changed elsewhere");
+    expect(readFileSync(state)).toEqual(current);
+
+    // An invalid byte decodes to the same replacement character as the original name.
+    const start = current.indexOf("\uFFFD");
+    writeFileSync(
+      state,
+      Buffer.concat([current.subarray(0, start), Buffer.of(0xff), current.subarray(start + 3)]),
+    );
+    await save("bb");
+    expect(readFileSync(state)).toEqual(current);
+
+    rmSync(backup);
+    await save("bb");
+    expect(readFileSync(backup)).toEqual(current);
+    rmSync(state);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      await save("bb");
+      expect(readFileSync(state)).toEqual(current);
+      expect(warn).toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("repairs a main file replaced while checking the matching backup", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-swapped-history-"));
+    cleanups.push(async () => rmSync(dir, { recursive: true, force: true }));
+    const main = join(dir, ".hyperframes/video-state.json");
+    const files = new Map([["take.mp4", "aa"]]);
+    const save = () => writeHistoryState(dir, "history", join(dir, "history"), [], files, files);
+    await save();
+    await save();
+    const current = readFileSync(main);
+    const read = safePath.readProjectCacheFileAsync;
+    const swap = vi
+      .spyOn(safePath, "readProjectCacheFileAsync")
+      .mockImplementation(async (...args) => {
+        const bytes = await read(...args);
+        if (args[1] === `${main}.bak`) {
+          const incoming = join(dir, "incoming");
+          writeFileSync(incoming, "damaged");
+          renameSync(incoming, main);
+        }
+        return bytes;
+      });
+    try {
+      await save();
+      expect(swap).toHaveBeenCalled();
+      expect(readFileSync(main)).toEqual(current);
+      expect(readFileSync(`${main}.bak`)).toEqual(current);
+    } finally {
+      swap.mockRestore();
+    }
   });
 
   it("repairs malformed derived state without losing committed history", async () => {
@@ -521,3 +660,28 @@ it("records each successful render without replacing revision or artifact state"
   expect(state.revisions).toEqual(before.revisions);
   expect(state.checks).toEqual(before.checks);
 });
+
+it("saves again when the project moved away during the previous save and came back", async () => {
+  const projectDir = mkdtempSync(join(tmpdir(), "hf-save-move-"));
+  cleanups.push(async () => rmSync(projectDir, { recursive: true, force: true }));
+  const out = join(projectDir, "out.mp4");
+  writeFileSync(out, "video");
+  const away = projectDir + "-away";
+  const replace = atomicFile.replaceFileAtomicallyAsync;
+  let writes = 0;
+  const move = vi
+    .spyOn(atomicFile, "replaceFileAtomicallyAsync")
+    .mockImplementation(async (path, ...rest) => {
+      const result = await replace(path, ...rest);
+      if (path.endsWith("video-state.json") && ++writes === 2) renameSync(projectDir, away);
+      return result;
+    });
+  try {
+    await recordRenderSuccess(projectDir, out);
+  } finally {
+    move.mockRestore();
+    if (existsSync(away)) renameSync(away, projectDir);
+  }
+  expect(writes).toBe(2);
+  await expect(recordRenderSuccess(projectDir, out)).resolves.toHaveProperty("id");
+}, 10_000);

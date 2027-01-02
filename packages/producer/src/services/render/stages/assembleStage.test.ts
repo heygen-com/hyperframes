@@ -1,7 +1,7 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, parse, resolve } from "node:path";
 import type { AssembleStageInput } from "./assembleStage.js";
 
 const { applyFaststartMock, muxVideoWithAudioMock, packageHlsMock, padOrTrimAudioMock } =
@@ -12,7 +12,15 @@ const { applyFaststartMock, muxVideoWithAudioMock, packageHlsMock, padOrTrimAudi
     padOrTrimAudioMock: vi.fn(),
   }));
 
+vi.mock("node:fs", async (importOriginal) => {
+  const fs = await importOriginal<typeof import("node:fs")>();
+  return { ...fs, mkdirSync: vi.fn(fs.mkdirSync) };
+});
+
 vi.mock("@hyperframes/engine", () => ({
+  concatListInputArgs: (list: string) => ["-f", "concat", "-i", list],
+  writeVideoConcatList: (dir: string, paths: string[]) => join(dir, `list-of-${paths.length}.txt`),
+  mp4IndexRoom: (frames: number, audioSeconds: number) => frames * 1000 + audioSeconds,
   applyFaststart: applyFaststartMock,
   muxVideoWithAudio: muxVideoWithAudioMock,
   packageHls: packageHlsMock,
@@ -32,6 +40,14 @@ vi.mock("../shared.js", () => ({
 import { runAssembleStage } from "./assembleStage.js";
 import { EncoderInterruptedError } from "../encoderInterruption.js";
 
+let workDir: string;
+
+beforeEach(() => {
+  const dir = mkdtempSync(join(tmpdir(), "hf-assemble-"));
+  workDir = dir;
+  return () => rmSync(dir, { recursive: true, force: true });
+});
+
 function makeInput(overrides: Partial<AssembleStageInput> = {}): AssembleStageInput {
   return {
     job: {
@@ -43,9 +59,9 @@ function makeInput(overrides: Partial<AssembleStageInput> = {}): AssembleStageIn
       createdAt: new Date(0),
       duration: 1,
     },
-    videoOnlyPath: "/tmp/video-only.mp4",
-    audioOutputPath: "/tmp/audio.m4a",
-    outputPath: "/tmp/output.mp4",
+    videoOnlyPath: join(workDir, "video-only.mp4"),
+    audioOutputPath: join(workDir, "audio.m4a"),
+    outputPath: join(workDir, "output.mp4"),
     hasAudio: true,
     ffmpegProcessTimeout: 1_234_000,
     abortSignal: undefined,
@@ -64,7 +80,7 @@ function resetMocks(): void {
   packageHlsMock.mockResolvedValue({ success: true });
   padOrTrimAudioMock.mockResolvedValue({
     success: true,
-    outputPath: "/tmp/audio.duration-normalized.m4a",
+    outputPath: join(workDir, "audio.duration-normalized.m4a"),
     targetDurationSeconds: 1,
     sourceDurationSeconds: 1.024,
     operation: "trim",
@@ -74,21 +90,32 @@ function resetMocks(): void {
 describe("runAssembleStage audio duration parity", () => {
   beforeEach(resetMocks);
 
+  // On Windows this also holds the check to the plain path: a drive root has no stat as `\\?\C:\`.
+  it("saves a video at the filesystem root without trying to create the root", async () => {
+    const outputPath = join(parse(resolve(".")).root, "movie.mp4");
+    vi.mocked(mkdirSync).mockClear();
+
+    await runAssembleStage(makeInput({ outputPath, hasAudio: false }));
+
+    expect(mkdirSync).not.toHaveBeenCalled();
+    expect(applyFaststartMock.mock.calls[0][1]).toBe(outputPath);
+  });
+
   it("normalizes mixed AAC to the encoded video frame duration before muxing", async () => {
     await runAssembleStage(makeInput());
 
     expect(padOrTrimAudioMock).toHaveBeenCalledWith({
-      videoPath: "/tmp/video-only.mp4",
-      audioPath: "/tmp/audio.m4a",
+      videoPath: join(workDir, "video-only.mp4"),
+      audioPath: join(workDir, "audio.m4a"),
       inputPeakVerified: undefined,
-      outputPath: "/tmp/audio.duration-normalized.m4a",
+      outputPath: join(workDir, "audio.duration-normalized.m4a"),
       signal: undefined,
       timeoutMs: 1_234_000,
     });
     expect(muxVideoWithAudioMock).toHaveBeenCalledWith(
-      "/tmp/video-only.mp4",
-      "/tmp/audio.duration-normalized.m4a",
-      "/tmp/output.mp4",
+      join(workDir, "video-only.mp4"),
+      join(workDir, "audio.duration-normalized.m4a"),
+      join(workDir, "output.mp4"),
       undefined,
       { audioCodec: "aac", ffmpegProcessTimeout: 1_234_000 },
       { num: 30, den: 1 },
@@ -98,13 +125,13 @@ describe("runAssembleStage audio duration parity", () => {
 
   it("normalizes from the PCM the audio stage kept, and forwards audioPeakVerified only when supplied", async () => {
     await runAssembleStage(
-      makeInput({ audioPcmPath: "/tmp/audio-source.wav", audioPeakVerified: true }),
+      makeInput({ audioPcmPath: join(workDir, "audio-source.wav"), audioPeakVerified: true }),
     );
 
     expect(padOrTrimAudioMock).toHaveBeenCalledWith(
       expect.objectContaining({
-        audioPath: "/tmp/audio.m4a",
-        sourcePath: "/tmp/audio-source.wav",
+        audioPath: join(workDir, "audio.m4a"),
+        sourcePath: join(workDir, "audio-source.wav"),
         inputPeakVerified: true,
       }),
     );
@@ -114,8 +141,8 @@ describe("runAssembleStage audio duration parity", () => {
     await runAssembleStage(makeInput({ hasAudio: false }));
 
     expect(applyFaststartMock).toHaveBeenCalledWith(
-      "/tmp/video-only.mp4",
-      "/tmp/output.mp4",
+      join(workDir, "video-only.mp4"),
+      join(workDir, "output.mp4"),
       undefined,
       { ffmpegProcessTimeout: 1_234_000, consumeInput: true },
       { num: 30, den: 1 },
@@ -124,13 +151,13 @@ describe("runAssembleStage audio duration parity", () => {
   });
 
   it("uses a distinct AAC normalization path when the mixed-audio extension differs", async () => {
-    await runAssembleStage(makeInput({ audioOutputPath: "/tmp/audio.m4a" }));
+    await runAssembleStage(makeInput({ audioOutputPath: join(workDir, "audio.aac") }));
 
     expect(padOrTrimAudioMock).toHaveBeenCalledWith({
-      videoPath: "/tmp/video-only.mp4",
-      audioPath: "/tmp/audio.m4a",
+      videoPath: join(workDir, "video-only.mp4"),
+      audioPath: join(workDir, "audio.aac"),
       inputPeakVerified: undefined,
-      outputPath: "/tmp/audio.duration-normalized.m4a",
+      outputPath: join(workDir, "audio.duration-normalized.m4a"),
       signal: undefined,
       timeoutMs: 1_234_000,
     });
@@ -139,7 +166,7 @@ describe("runAssembleStage audio duration parity", () => {
   it("fails instead of muxing an unnormalized AAC tail", async () => {
     padOrTrimAudioMock.mockResolvedValue({
       success: false,
-      outputPath: "/tmp/audio.duration-normalized.m4a",
+      outputPath: join(workDir, "audio.duration-normalized.m4a"),
       targetDurationSeconds: 1,
       sourceDurationSeconds: 1.024,
       operation: "trim",
@@ -226,7 +253,7 @@ describe("runAssembleStage HLS packaging", () => {
   beforeEach(resetMocks);
 
   function hlsInput(overrides: Partial<AssembleStageInput> = {}): AssembleStageInput {
-    return makeInput({ format: "hls", outputPath: "/tmp/output-hls", ...overrides });
+    return makeInput({ format: "hls", outputPath: join(workDir, "output-hls"), ...overrides });
   }
 
   it("packages the normalized audio alongside the video and skips the mp4 mux", async () => {
@@ -235,17 +262,17 @@ describe("runAssembleStage HLS packaging", () => {
     // The audio sidecar is normalized to the video frame count first — the
     // packager stream-copies, so it cannot fix a length mismatch itself.
     expect(padOrTrimAudioMock).toHaveBeenCalledWith({
-      videoPath: "/tmp/video-only.mp4",
-      audioPath: "/tmp/audio.m4a",
+      videoPath: join(workDir, "video-only.mp4"),
+      audioPath: join(workDir, "audio.m4a"),
       inputPeakVerified: undefined,
-      outputPath: "/tmp/audio.duration-normalized.m4a",
+      outputPath: join(workDir, "audio.duration-normalized.m4a"),
       signal: undefined,
       timeoutMs: 1_234_000,
     });
     expect(packageHlsMock).toHaveBeenCalledWith(
-      "/tmp/video-only.mp4",
-      "/tmp/audio.duration-normalized.m4a",
-      "/tmp/output-hls",
+      join(workDir, "video-only.mp4"),
+      join(workDir, "audio.duration-normalized.m4a"),
+      join(workDir, "output-hls"),
       { segmentSeconds: 6, signal: undefined, ffmpegProcessTimeout: 1_234_000 },
     );
     expect(muxVideoWithAudioMock).not.toHaveBeenCalled();
@@ -256,11 +283,16 @@ describe("runAssembleStage HLS packaging", () => {
     await runAssembleStage(hlsInput({ hasAudio: false }));
 
     expect(padOrTrimAudioMock).not.toHaveBeenCalled();
-    expect(packageHlsMock).toHaveBeenCalledWith("/tmp/video-only.mp4", null, "/tmp/output-hls", {
-      segmentSeconds: 4,
-      signal: undefined,
-      ffmpegProcessTimeout: 1_234_000,
-    });
+    expect(packageHlsMock).toHaveBeenCalledWith(
+      join(workDir, "video-only.mp4"),
+      null,
+      join(workDir, "output-hls"),
+      {
+        segmentSeconds: 4,
+        signal: undefined,
+        ffmpegProcessTimeout: 1_234_000,
+      },
+    );
     expect(applyFaststartMock).not.toHaveBeenCalled();
   });
 
@@ -306,7 +338,7 @@ describe("runAssembleStage HLS packaging", () => {
   it("fails instead of packaging an unnormalized AAC tail", async () => {
     padOrTrimAudioMock.mockResolvedValue({
       success: false,
-      outputPath: "/tmp/audio.duration-normalized.m4a",
+      outputPath: join(workDir, "audio.duration-normalized.m4a"),
       error: "ffmpeg trim failed",
     });
 
@@ -323,7 +355,7 @@ describe("runAssembleStage limiter honesty", () => {
   it("records and logs how far the true-peak limiter lowered the mix", async () => {
     padOrTrimAudioMock.mockResolvedValue({
       success: true,
-      outputPath: "/tmp/audio.duration-normalized.m4a",
+      outputPath: join(workDir, "audio.duration-normalized.m4a"),
       targetDurationSeconds: 1,
       sourceDurationSeconds: 1,
       operation: "copy",
@@ -349,17 +381,10 @@ describe("runAssembleStage limiter honesty", () => {
 });
 
 describe("runAssembleStage output directory recovery", () => {
-  const roots: string[] = [];
-
   beforeEach(resetMocks);
-  afterEach(() => {
-    for (const dir of roots.splice(0)) rmSync(dir, { recursive: true, force: true });
-  });
 
   function freshOutputPath(leaf: string): string {
-    const root = mkdtempSync(join(tmpdir(), "hf-assemble-dir-"));
-    roots.push(root);
-    return join(root, "gone-output", ".render.hf-transaction-abc123", leaf);
+    return join(workDir, "gone-output", ".render.hf-transaction-abc123", leaf);
   }
 
   it("re-creates a missing output directory before applyFaststart", async () => {
@@ -385,7 +410,7 @@ describe("runAssembleStage output directory recovery", () => {
       rmSync(outputParent, { recursive: true, force: true });
       return {
         success: true,
-        outputPath: "/tmp/audio.duration-normalized.m4a",
+        outputPath: join(workDir, "audio.duration-normalized.m4a"),
         targetDurationSeconds: 1,
         sourceDurationSeconds: 1,
         operation: "copy",
@@ -418,5 +443,113 @@ describe("runAssembleStage output directory recovery", () => {
 
     await runAssembleStage(makeInput({ hasAudio: false, format: "hls", outputPath }));
     expect(dirExistedDuringHls).toBe(true);
+  });
+});
+
+describe("runAssembleStage from unjoined segments", () => {
+  beforeEach(resetMocks);
+
+  const oneWrite = () => ({
+    videoInputArgs: ["-f", "concat", "-i", join(workDir, "segments/list-of-2.txt")],
+    ffmpegProcessTimeout: 1_234_000,
+  });
+  const unjoined = (joinSegments = vi.fn(async () => {})) => ({
+    segmentPaths: [
+      join(workDir, "segments/segment_00000.mp4"),
+      join(workDir, "segments/segment_00001.mp4"),
+    ],
+    frames: 60,
+    join: joinSegments,
+  });
+
+  it("writes a film with sound once, from the segments, without joining them first", async () => {
+    const parts = unjoined();
+    await runAssembleStage(makeInput({ unjoined: parts }));
+
+    expect(parts.join).not.toHaveBeenCalled();
+    expect(muxVideoWithAudioMock).toHaveBeenCalledTimes(1);
+    expect(muxVideoWithAudioMock.mock.calls[0][4]).toEqual({
+      ...oneWrite(),
+      audioCodec: "aac",
+      indexRoomBytes: 60_002,
+    });
+    const { probeVideoFrameInfo } = padOrTrimAudioMock.mock.calls[0][0];
+    expect(await probeVideoFrameInfo()).toEqual({ frameCount: 60, fpsNum: 30, fpsDen: 1 });
+  });
+
+  it("writes a silent film once, from the segments", async () => {
+    const parts = unjoined();
+    await runAssembleStage(makeInput({ hasAudio: false, unjoined: parts }));
+
+    expect(parts.join).not.toHaveBeenCalled();
+    expect(applyFaststartMock.mock.calls.map((call) => call[3])).toEqual([
+      { ...oneWrite(), consumeInput: true, indexRoomBytes: 60_000 },
+    ]);
+  });
+
+  it("joins first and writes from the join when the one write fails", async () => {
+    const partial = join(workDir, "output.mp4");
+    const order: string[] = [];
+    muxVideoWithAudioMock.mockImplementation(async (...args: unknown[]) => {
+      const fromSegments = "videoInputArgs" in (args[4] as object);
+      if (fromSegments) {
+        writeFileSync(partial, "incomplete");
+        order.push("one write");
+        return { success: false, error: "reserved_moov_size is too small" };
+      }
+      order.push("from the join");
+      return { success: true };
+    });
+    const parts = unjoined(
+      vi.fn(async () => {
+        expect(existsSync(partial)).toBe(false);
+        order.push("join");
+      }),
+    );
+    const input = makeInput({ unjoined: parts });
+    expect(input.outputPath).toBe(partial);
+    await runAssembleStage(input);
+
+    expect(order).toEqual(["one write", "join", "from the join"]);
+  });
+
+  it("fails as before when writing from the join fails too", async () => {
+    applyFaststartMock.mockResolvedValue({ success: false, error: "No space left on device" });
+
+    await expect(
+      runAssembleStage(makeInput({ hasAudio: false, unjoined: unjoined() })),
+    ).rejects.toThrow("Faststart failed: No space left on device");
+    expect(applyFaststartMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("never starts over after a stop", async () => {
+    let stopped = false;
+    applyFaststartMock.mockImplementation(async () => {
+      stopped = true;
+      return { success: false, error: "FFmpeg faststart cancelled" };
+    });
+    const assertNotAborted = () => {
+      if (stopped) throw new Error("render_cancelled");
+    };
+    const parts = unjoined();
+
+    await expect(
+      runAssembleStage(makeInput({ hasAudio: false, unjoined: parts, assertNotAborted })),
+    ).rejects.toThrow("render_cancelled");
+    expect(parts.join).not.toHaveBeenCalled();
+  });
+
+  it("an ffmpeg stopped from outside ends the stage at once, for the caller to retry", async () => {
+    muxVideoWithAudioMock.mockResolvedValue({
+      success: false,
+      error: "FFmpeg exited with code 255",
+      failureReason: "external_interruption",
+    });
+    const parts = unjoined();
+
+    await expect(runAssembleStage(makeInput({ unjoined: parts }))).rejects.toBeInstanceOf(
+      EncoderInterruptedError,
+    );
+    expect(parts.join).not.toHaveBeenCalled();
   });
 });

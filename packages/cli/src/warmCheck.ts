@@ -5,14 +5,15 @@ import { randomBytes } from "node:crypto";
 import { unlinkSync } from "node:fs";
 import { connect, createServer, type Socket } from "node:net";
 import { registerRootExitRequester } from "./utils/commandResult.js";
+import { answerBeforeClosingBrowsers, closeManagedBrowsers } from "./browser/launch.js";
 import { executableIdentity } from "./utils/executableIdentity.js";
 import {
   Frame,
   encodeFrame,
-  envDigest,
   frameForwarder,
   frameReader,
   keyed,
+  matchingWarmEnvironment,
   parseWarmServerArgs,
   sameProof,
   warmCheckEndpoint,
@@ -22,6 +23,7 @@ import {
 const { idleMs, command, commandArgs } = parseWarmServerArgs(process.argv.slice(2));
 const endpoint = warmCheckEndpoint(process.env, command);
 if (!endpoint) process.exit(0);
+if (command === "snapshot") answerBeforeClosingBrowsers();
 const prelaunch =
   command === "snapshot"
     ? (await import("./commands/snapshot.js")).prelaunchBrowserForSnapshot
@@ -30,7 +32,7 @@ const prelaunch =
       : process.exit(0);
 if (command === "check") await import("./utils/checkBrowser.js");
 const { address, token } = endpoint;
-const startDigest = envDigest(token, process.env);
+const launchEnv = { ...process.env };
 const exit = process.exit.bind(process);
 let idle: NodeJS.Timeout | undefined;
 registerRootExitRequester(exit);
@@ -47,24 +49,33 @@ process.on("exit", () => {
 
 const RELAYED_SIGNALS = new Set(["SIGINT", "SIGTERM", "SIGHUP"]);
 
-async function serve(socket: Socket, request: WarmRequest): Promise<void> {
+async function serve(socket: Socket, request: WarmRequest, toolContext?: string): Promise<void> {
   let finished = false;
   const finish = (code: number) => {
     if (finished) return;
     finished = true;
     server.close();
     listening = false;
-    socket.end(encodeFrame(Frame.Exit, String(code)), () => exit(code));
+    socket.end(encodeFrame(Frame.Exit, String(code)), () => {
+      void closeManagedBrowsers()
+        .catch(() => undefined)
+        .then(() => exit(code));
+    });
   };
   socket.on("close", () => {
     if (!finished) process.kill(process.pid, "SIGKILL");
   });
+  if (chromeChanged(await ready)) {
+    finished = true;
+    return decline(socket, true);
+  }
   process.stdout.write = frameForwarder(socket, Frame.Stdout);
   process.stderr.write = frameForwarder(socket, Frame.Stderr);
   process.exit = ((code?: number | string | null) =>
     finish(Number(code ?? process.exitCode ?? 0))) as typeof process.exit;
   process.chdir(request.cwd);
   process.argv = [process.execPath, request.script, ...request.argv];
+  if (toolContext !== undefined) process.env.HF_TOOL_CONTEXT = toolContext;
   await import(new URL("./cli.js", import.meta.url).href);
   setImmediate(() => finish(Number(process.exitCode ?? 0)));
 }
@@ -77,17 +88,16 @@ function decline(socket: Socket, yieldToNewEnvironment: boolean): void {
 
 function accept(socket: Socket, request: WarmRequest, nonce: string): void {
   const fresh = !served && sameProof(keyed(token, "client", nonce), request.proof);
-  if (!fresh || !sameRun(request)) return decline(socket, fresh);
+  const env = fresh && environmentForRun(request);
+  if (!env) return decline(socket, fresh);
   served = socket;
   clearTimeout(idle);
-  void ready.then((launched) => {
-    if (chromeChanged(launched)) decline(socket, true);
-    else void serve(socket, request);
-  });
+  void serve(socket, request, env.HF_TOOL_CONTEXT);
 }
 
-function sameRun(request: WarmRequest): boolean {
-  return request.argv[0] === command && sameProof(startDigest, request.envDigest);
+function environmentForRun(request: WarmRequest): NodeJS.ProcessEnv | undefined {
+  if (request.argv[0] !== command) return undefined;
+  return matchingWarmEnvironment(token, launchEnv, request);
 }
 
 function chromeChanged(launched: Awaited<typeof ready>): boolean {

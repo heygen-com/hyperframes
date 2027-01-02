@@ -72,6 +72,31 @@ describe("POST /projects/:id/render — job ids", () => {
       cleanup();
     }
   });
+
+  it("gives two apps that export the same project in the same second their own job", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const { app, rendersDir, cleanup } = buildApp(vi.fn());
+    const other = new Hono();
+    registerRenderRoutes(other, createAdapter(vi.fn(), rendersDir).adapter);
+    try {
+      const ids = await Promise.all(
+        [app, other].map(async (on) => {
+          const answer = await on.request("http://localhost/projects/demo/render", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ format: "mp4" }),
+          });
+          return ((await answer.json()) as { jobId: string }).jobId;
+        }),
+      );
+      expect(ids[0]).toMatch(/^demo_/);
+      expect(ids[1]).toMatch(/^demo_/);
+      expect(ids[0]).not.toBe(ids[1]);
+    } finally {
+      vi.useRealTimers();
+      cleanup();
+    }
+  });
 });
 
 describe("GET /projects/:id/renders — stale sidecar status", () => {
@@ -621,6 +646,21 @@ describe("GET /projects/:id/renders/file/* — path safety", () => {
       expect(header).toMatch(/^[\x20-\x7e]+$/);
     }
   });
+
+  it.each(["C# tips.mp4", "What now?.mp4", "100% organic.mp4", "R&D @home.mp4"])(
+    "serves %s",
+    async (filename) => {
+      const { app, rendersDir } = buildApp();
+      writeFileSync(join(rendersDir, filename), "render-bytes");
+
+      const response = await app.request(
+        `http://localhost/projects/demo/renders/file/${encodeURIComponent(filename)}`,
+      );
+
+      expect(response.status).toBe(200);
+      expect(await response.text()).toBe("render-bytes");
+    },
+  );
 
   it("refuses the desktop app's records when renders/ is linked into .hyperframes/", async () => {
     const project = mkdtempSync(join(tmpdir(), "hf-renders-project-"));

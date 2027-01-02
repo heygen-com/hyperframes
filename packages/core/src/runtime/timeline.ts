@@ -1,4 +1,5 @@
 import { authoredTrack } from "@hyperframes/parsers/timeline-lanes";
+import { capitalizeWords } from "../utils/capitalizeWords";
 import { sourceLengthOf } from "./sourceLength";
 import type {
   RuntimeTimelineClip,
@@ -220,7 +221,8 @@ function filenameFromAssetUrl(url: string | null): string | null {
 function textPreview(node: Element): string | null {
   const text = node.textContent?.replace(/\s+/g, " ").trim();
   if (!text) return null;
-  return text.length > 32 ? `${text.slice(0, 31)}...` : text;
+  const graphemes = [...new Intl.Segmenter().segment(text)].map(({ segment }) => segment);
+  return graphemes.length > 32 ? `${graphemes.slice(0, 31).join("")}...` : text;
 }
 
 function humanizeTimelineToken(value: string): string {
@@ -230,7 +232,7 @@ function humanizeTimelineToken(value: string): string {
     .replace(/\s+/g, " ")
     .trim();
   if (!normalized) return value;
-  return normalized.replace(/\b\w/g, (char) => char.toUpperCase());
+  return capitalizeWords(normalized);
 }
 
 function authoredCompositionId(node: Element): string | null {

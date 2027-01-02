@@ -50,6 +50,27 @@ describe("assertKnownFlags", () => {
 
   it("accepts --no-<boolean> negation", () => {
     expect(ok(["--no-docker"])).not.toThrow();
+    expect(ok(["--no-json"])).not.toThrow();
+  });
+
+  // Negating a string arg sets it to false in citty, which reads as unset:
+  // a silent wrong result instead of a usage error.
+  it("rejects --no-<string> negation as an unknown flag", () => {
+    expect(ok(["--no-output"])).toThrow(/Unknown flag: --no-output/);
+    expect(ok(["--no-workers"])).toThrow(/Unknown flag: --no-workers/);
+    expect(ok(["--no-output=x"])).toThrow(/Unknown flag: --no-output/);
+    expect(ok(["--no-help"])).toThrow(/Unknown flag: --no-help/);
+  });
+
+  // citty negates the whole rest of a `--no-` token, so `--no-docker=false`
+  // sets a junk `docker=false` key and leaves docker at its default: the
+  // negation silently never happens instead of being a usage error.
+  it("rejects a value on a --no-<boolean> negation", () => {
+    expect(ok(["--no-docker=false"])).toThrow(/--no-docker does not take a value/);
+    expect(ok(["--no-json=true"])).toThrow(/--no-json does not take a value/);
+    expect(ok(["--no-docker="])).toThrow(/--no-docker does not take a value/);
+    expect(ok(["--docker=false"])).not.toThrow();
+    expect(ok(["--docker=true"])).not.toThrow();
   });
 
   it("accepts global flags and stops at --", () => {
@@ -335,6 +356,25 @@ describe("guardSwallowedFlagValues end-to-end (via citty's real runCommand + the
     expect(capturedArgs).toEqual(
       expect.objectContaining({ "frame-check": "", json: true, _: ["some-dir"] }),
     );
+  });
+
+  it("rejects `--no-open=false`, which citty would leave at the default, before run() executes", async () => {
+    let capturedArgs: Record<string, unknown> | undefined;
+    const testCommand: CommandDef<any> = {
+      meta: { name: "present" },
+      args: { open: { type: "boolean", default: true } },
+      run: ({ args }) => {
+        capturedArgs = args;
+      },
+    };
+    const wrapped = await wrapTestCommand(testCommand);
+    await expect(runCommand(wrapped, { rawArgs: ["--no-open=false"] })).rejects.toThrow(
+      /--no-open does not take a value/,
+    );
+    expect(capturedArgs).toBeUndefined();
+
+    await runCommand(wrapped, { rawArgs: ["--no-open"] });
+    expect(capturedArgs).toEqual(expect.objectContaining({ open: false }));
   });
 
   it("passes a nested command's full path, so `skills check` does not inherit check's rewrite", async () => {

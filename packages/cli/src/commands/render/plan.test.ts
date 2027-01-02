@@ -1,5 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  linkSync,
+  symlinkSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, parse, resolve } from "node:path";
 import { CliUsageError } from "../../utils/commandResult.js";
@@ -22,6 +31,114 @@ describe("createRenderPlan", () => {
     rmSync(projectDir, { recursive: true, force: true });
   });
 
+  it("refuses a PNG sequence over its source pictures before starting a render", () => {
+    const output = join(projectDir, "frames");
+    mkdirSync(output);
+    const picture = join(output, "frame_000001.png");
+    writeFileSync(picture, "original");
+    writeFileSync(join(projectDir, "index.html"), '<img src="frames/frame_000001.png">');
+
+    expect(() => createRenderPlan({ dir: projectDir, format: "png-sequence", output })).toThrow(
+      CliUsageError,
+    );
+    expect(console.error).toHaveBeenCalledWith(expect.stringMatching(/choose|output folder/i));
+    expect(readFileSync(picture, "utf8")).toBe("original");
+    expect(readdirSync(output)).toEqual(["frame_000001.png"]);
+  });
+
+  it.each(["same", "hard link", "symlink", "nested composition"])(
+    "rejects a render over a project input through %s",
+    (kind) => {
+      const clip = join(projectDir, "original video.mp4");
+      const output = kind === "same" ? clip : join(projectDir, "output.mp4");
+      writeFileSync(clip, "original");
+      if (kind === "hard link") linkSync(clip, output);
+      else if (kind !== "same") symlinkSync(clip, output);
+      const page = '<video src="./original%20video.mp4?x=1"></video>';
+      const index = join(projectDir, "index.html");
+      if (kind === "nested composition") {
+        writeFileSync(index, '<div data-composition-src="scene.html"></div>');
+        writeFileSync(join(projectDir, "scene.html"), page);
+      } else writeFileSync(index, page);
+      expect(() => createRenderPlan({ dir: projectDir, output })).toThrow(CliUsageError);
+      expect(console.error).toHaveBeenCalledWith(expect.stringMatching(/input|project uses/i));
+      expect(readFileSync(clip, "utf8")).toBe("original");
+      expect(readFileSync(output, "utf8")).toBe("original");
+    },
+  );
+
+  it.each(["nested fallback", "bound default", "root URL", "host value"])(
+    "keeps a render source selected by %s",
+    (kind) => {
+      const output = join(projectDir, "live clip.mp4");
+      writeFileSync(output, "first clip");
+      const index = join(projectDir, "index.html");
+      const video = '<video data-var-src="clip" src="other.mp4"></video>';
+      if (kind === "nested fallback") {
+        mkdirSync(join(projectDir, "parts"));
+        writeFileSync(index, '<main data-composition-src="parts/one.html"></main>');
+        writeFileSync(join(projectDir, "parts/one.html"), '<video src="live clip.mp4"></video>');
+      } else if (kind === "bound default") {
+        writeFileSync(
+          index,
+          `<main data-composition-variables='[{"id":"clip","type":"string","default":"live clip.mp4"}]'>${video}</main>`,
+        );
+      } else if (kind === "root URL") {
+        writeFileSync(index, '<video src="/live%20clip.mp4"></video>');
+      } else {
+        writeFileSync(
+          index,
+          `<main data-variable-values='{"clip":"live clip.mp4"}'>${video}</main>`,
+        );
+      }
+      expect(() => createRenderPlan({ dir: projectDir, output })).toThrow(CliUsageError);
+      expect(console.error).toHaveBeenCalledWith(expect.stringMatching(/input|project uses/i));
+      expect(readFileSync(output, "utf8")).toBe("first clip");
+    },
+  );
+
+  it.each([
+    ["draft (1).gif", 'URL("draft (1).gif")'],
+    ["draft 1.gif", String.raw`url(draft\ 1.gif)`],
+  ])("protects a CSS background named %s", (name, value) => {
+    const output = join(projectDir, name);
+    writeFileSync(output, "original");
+    writeFileSync(join(projectDir, "index.html"), `<style>body{background:${value}}</style>`);
+    expect(() => createRenderPlan({ dir: projectDir, format: "gif", output })).toThrow(
+      CliUsageError,
+    );
+    expect(console.error).toHaveBeenCalledWith(expect.stringMatching(/input|project uses/i));
+    expect(readFileSync(output, "utf8")).toBe("original");
+  });
+
+  it.each(["iframe", "template"])("protects video inside an embedded %s", (kind) => {
+    const output = join(projectDir, "original.mp4");
+    writeFileSync(output, "original");
+    const iframe = kind === "iframe";
+    writeFileSync(
+      join(projectDir, "index.html"),
+      iframe
+        ? '<iframe src="scene.html"></iframe>'
+        : '<div data-composition-src="outer.tpl"></div>',
+    );
+    if (!iframe)
+      writeFileSync(join(projectDir, "outer.tpl"), '<div data-composition-src="inner.tpl"></div>');
+    writeFileSync(
+      join(projectDir, iframe ? "scene.html" : "inner.tpl"),
+      '<video src="original.mp4"></video>',
+    );
+    expect(() => createRenderPlan({ dir: projectDir, output })).toThrow(CliUsageError);
+    expect(console.error).toHaveBeenCalledWith(expect.stringMatching(/input|project uses/i));
+    expect(readFileSync(output, "utf8")).toBe("original");
+  });
+
+  it("keeps default outputs distinct for two ranges started together", () => {
+    const now = new Date("2026-07-10T12:34:56Z");
+    const first = createRenderPlan({ dir: projectDir, start: "0", end: "1" }, now);
+    const second = createRenderPlan({ dir: projectDir, start: "1", end: "2" }, now);
+    expect(first.outputPath).not.toBe(second.outputPath);
+  });
+
   it("resolves defaults once into a frozen execution plan", () => {
     const plan = createRenderPlan(
       { dir: projectDir, output: "result.mp4" },
@@ -36,6 +153,15 @@ describe("createRenderPlan", () => {
     expect(Object.isFrozen(plan)).toBe(true);
     expect(Object.isFrozen(plan.environment)).toBe(true);
   });
+
+  it.each([{ docker: true }, { variables: "-" }, { "variables-file": "-" }])(
+    "rejects --background with %j",
+    (flag) => {
+      const args = { dir: projectDir, background: true };
+      expect(createRenderPlan(args).project.dir).toBe(projectDir);
+      expect(() => createRenderPlan({ ...args, ...flag })).toThrow(CliUsageError);
+    },
+  );
 
   it("reads variables from --variables-file and from a path given to --variables", async () => {
     const { resolveVariablesArg } = await import("../../utils/variables.js");

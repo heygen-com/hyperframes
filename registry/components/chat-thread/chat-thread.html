@@ -44,7 +44,8 @@
             overflow: hidden;
             container-type: size;
             isolation: isolate;
-            background: #000;
+            --hf-component-background: #000;
+            background: var(--hf-component-background);
             font-family: var(
               --font-body,
               -apple-system,
@@ -172,7 +173,7 @@
           .cht-bubble.sent {
             background: #0a80f8;
           }
-          /* iMessage tails: cover-circle trick against the #000 screen */
+          /* iMessage tails: cut the curves with the same fill as the backdrop */
           .cht-tail-recv::before {
             content: "";
             position: absolute;
@@ -190,7 +191,7 @@
             bottom: -0.2cqmin;
             width: 2.2cqmin;
             height: 3.3cqmin;
-            background: #000;
+            background: var(--hf-component-background);
             border-bottom-right-radius: 1.8cqmin;
           }
           .cht-tail-sent::before {
@@ -210,7 +211,7 @@
             bottom: -0.2cqmin;
             width: 2.2cqmin;
             height: 3.3cqmin;
-            background: #000;
+            background: var(--hf-component-background);
             border-bottom-left-radius: 1.8cqmin;
           }
           .cht-delivered {
@@ -456,7 +457,10 @@
               return Math.min(max, Math.max(min, n));
             }
             var contact = text(vars.contact, "Rachel", 16);
-            document.getElementById("cht-avatar").textContent = contact.charAt(0).toUpperCase();
+            var initial = new Intl.Segmenter(undefined, { granularity: "grapheme" })
+              .segment(contact)
+              .containing(0).segment;
+            document.getElementById("cht-avatar").textContent = initial.toUpperCase();
             var namePill = document.getElementById("cht-name");
             namePill.innerHTML = "";
             namePill.appendChild(document.createTextNode(contact));

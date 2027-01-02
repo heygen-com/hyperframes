@@ -10,10 +10,12 @@ import {
 } from "../utils/studioSaveDiagnostics";
 import type { RecordEditInput } from "../utils/studioFileHistory";
 import { openTrackedStudioEdit } from "../utils/studioPendingEdits";
+import { useDelayedStudioEdit } from "./useDelayedStudioEdit";
 
 const FAILURE_BURST_MS = 5_000;
 
 interface UseEditorSaveOptions {
+  editingContent?: string | null;
   editingPathRef: React.RefObject<string | undefined>;
   projectIdRef: React.RefObject<string | null>;
   readProjectFile: (path: string) => Promise<string>;
@@ -27,6 +29,47 @@ export interface EditorSaveCandidate {
   projectId: string;
   path: string;
   content: string;
+  retry?: { base?: string; attempted?: string };
+}
+
+function retryContent(candidate: EditorSaveCandidate, before: string) {
+  if (
+    candidate.retry?.base !== undefined &&
+    before !== candidate.retry.base &&
+    before !== candidate.retry.attempted &&
+    before !== candidate.content
+  ) {
+    throw new StudioFileConflictError({
+      filePath: candidate.path,
+      currentVersion: null,
+      currentContent: before,
+      attemptedContent: candidate.content,
+    });
+  }
+  return candidate.content;
+}
+
+function settleRetry(
+  candidate: EditorSaveCandidate,
+  base: string | null | undefined,
+  written: string | undefined,
+  saved: boolean,
+) {
+  if (base == null) return;
+  if (!saved) {
+    candidate.retry ??= {};
+    candidate.retry.base ??= base;
+  }
+  const retry = candidate.retry;
+  if (!retry || written === undefined) return;
+  if (![retry.base, retry.attempted].includes(base)) return;
+  if (saved) {
+    retry.base = written;
+    delete retry.attempted;
+  } else {
+    retry.base = base;
+    retry.attempted = written;
+  }
 }
 
 export type EditorSaveDrainResult = StudioSaveDrainResult;
@@ -43,6 +86,7 @@ export interface EditorSaveHandle {
 }
 
 export function useEditorSave({
+  editingContent,
   editingPathRef,
   projectIdRef,
   readProjectFile,
@@ -52,6 +96,7 @@ export function useEditorSave({
   showToast,
 }: UseEditorSaveOptions): EditorSaveHandle {
   const saveRafRef = useRef<number | null>(null);
+  const delayedSave = useDelayedStudioEdit("commit");
   const refreshRafRef = useRef<number | null>(null);
   // One error toast per burst of failures — every keystroke retries the save,
   // and error toasts persist until dismissed, so don't stack duplicates.
@@ -104,17 +149,26 @@ export function useEditorSave({
     () =>
       (candidate: EditorSaveCandidate): Promise<EditorSaveDrainResult> =>
         openTrackedStudioEdit((editIds) => {
+          let base = editingContent;
+          let written: string | undefined;
           const task = saveProjectFilesWithHistory({
             projectId: candidate.projectId,
             label: "Edit source",
             coalesceKey: `source:${candidate.path}`,
-            files: { [candidate.path]: () => candidate.content },
+            files: {
+              [candidate.path]: (before) => {
+                written = retryContent(candidate, before);
+                base = before;
+                return written;
+              },
+            },
             readFile: readProjectFile,
             writeFile: writeProjectFile,
             recordEdit,
             editIds,
           })
             .then<EditorSaveDrainResult>(() => {
+              settleRetry(candidate, base, written, true);
               if (pendingCandidateRef.current === candidate) pendingCandidateRef.current = null;
               lastFailureReportRef.current = null;
               if (refreshRafRef.current != null) cancelAnimationFrame(refreshRafRef.current);
@@ -122,6 +176,7 @@ export function useEditorSave({
               return { status: "clean" };
             })
             .catch<EditorSaveDrainResult>((error: unknown) => {
+              settleRetry(candidate, base, written, false);
               reportFailure(candidate.path, error);
               return error instanceof StudioFileConflictError
                 ? { status: "conflict", error }
@@ -137,7 +192,7 @@ export function useEditorSave({
           inFlightCandidateRef.current = candidate;
           return task;
         }),
-    [readProjectFile, recordEdit, reportFailure, setRefreshKey, writeProjectFile],
+    [editingContent, readProjectFile, recordEdit, reportFailure, setRefreshKey, writeProjectFile],
   );
 
   const handleContentChange = useCallback(
@@ -147,16 +202,22 @@ export function useEditorSave({
       const path = editingPathRef.current;
       if (!path) return;
 
-      const candidate = { projectId: pid, path, content };
+      const previous = pendingCandidateRef.current;
+      const candidate: EditorSaveCandidate = { projectId: pid, path, content };
+      if (previous?.projectId === pid && previous.path === path) {
+        previous.retry ??= {};
+        candidate.retry = previous.retry;
+      }
       pendingCandidateRef.current = candidate;
 
       if (saveRafRef.current != null) cancelAnimationFrame(saveRafRef.current);
+      delayedSave.open(() => persistCandidate(candidate));
       saveRafRef.current = requestAnimationFrame(() => {
         saveRafRef.current = null;
-        void persistCandidate(candidate);
+        void delayedSave.commitHeld();
       });
     },
-    [editingPathRef, projectIdRef, persistCandidate],
+    [delayedSave, editingPathRef, projectIdRef, persistCandidate],
   );
 
   const flushPendingSave = useCallback(async (): Promise<EditorSaveDrainResult> => {
@@ -169,16 +230,17 @@ export function useEditorSave({
       return inFlightRef.current;
     }
     if (candidate) {
-      return persistCandidate(candidate);
+      return delayedSave.commit(() => persistCandidate(candidate));
     }
     return (await inFlightRef.current) ?? { status: "clean" };
-  }, [persistCandidate]);
+  }, [delayedSave, persistCandidate]);
 
   const discardPendingSave = useCallback(() => {
     if (saveRafRef.current != null) cancelAnimationFrame(saveRafRef.current);
     saveRafRef.current = null;
     pendingCandidateRef.current = null;
-  }, []);
+    delayedSave.drop();
+  }, [delayedSave]);
 
   return {
     saveRafRef,

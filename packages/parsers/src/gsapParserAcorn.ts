@@ -1604,30 +1604,48 @@ function annotateStaggeredCollections(anims: Omit<GsapAnimation, "id">[]): void 
 
 // ── Timeline position resolution ─────────────────────────────────────────────
 
-// fallow-ignore-next-line complexity
-function resolvePositionString(pos: string, cursor: number, prevStart: number): number | null {
+const STRICT_NUMBER_RE = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/;
+
+function parseStrictNumber(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (!STRICT_NUMBER_RE.test(trimmed)) return null;
+  const n = Number.parseFloat(trimmed);
+  return Number.isFinite(n) ? n : null;
+}
+
+function parseAnchorOffset(rest: string, anchor: number): number | null {
+  if (rest === "") return anchor;
+  if (rest.startsWith("+=")) {
+    const n = parseStrictNumber(rest.slice(2));
+    return n !== null ? anchor + n : null;
+  }
+  if (rest.startsWith("-=")) {
+    const n = parseStrictNumber(rest.slice(2));
+    return n !== null ? anchor - n : null;
+  }
+  const n = parseStrictNumber(rest);
+  return n !== null ? anchor + n : null;
+}
+
+function resolvePositionString(
+  pos: string,
+  cursor: number,
+  prevStart: number,
+  prevEnd: number,
+): number | null {
   const trimmed = pos.trim();
   if (trimmed === "") return cursor;
   if (trimmed.startsWith("+=")) {
-    const n = Number.parseFloat(trimmed.slice(2));
-    return Number.isFinite(n) ? cursor + n : null;
+    const n = parseStrictNumber(trimmed.slice(2));
+    return n !== null ? cursor + n : null;
   }
   if (trimmed.startsWith("-=")) {
-    const n = Number.parseFloat(trimmed.slice(2));
-    return Number.isFinite(n) ? cursor - n : null;
+    const n = parseStrictNumber(trimmed.slice(2));
+    return n !== null ? cursor - n : null;
   }
-  if (trimmed === "<") return prevStart;
-  if (trimmed === ">") return cursor;
-  if (trimmed.startsWith("<")) {
-    const n = Number.parseFloat(trimmed.slice(1));
-    return Number.isFinite(n) ? prevStart + n : null;
-  }
-  if (trimmed.startsWith(">")) {
-    const n = Number.parseFloat(trimmed.slice(1));
-    return Number.isFinite(n) ? cursor + n : null;
-  }
-  const n = Number.parseFloat(trimmed);
-  return Number.isFinite(n) ? n : null;
+  if (trimmed.startsWith("<")) return parseAnchorOffset(trimmed.slice(1).trim(), prevStart);
+  if (trimmed.startsWith(">")) return parseAnchorOffset(trimmed.slice(1).trim(), prevEnd);
+  return parseStrictNumber(trimmed);
 }
 
 // ── set() pre-state seeding (#3 in eval) ──────────────────────────────────────
@@ -1754,34 +1772,69 @@ interface AddLabelDef {
   name: string;
   /** Raw position string/number, or undefined ⇒ label sits at current end. */
   position: string | number | undefined;
+  /** True when a position argument was authored but could not be statically resolved. */
+  positionUnresolved?: boolean;
   /** Source-order key (parallel to anims), for interleaving. */
   order: number;
 }
 
 /**
  * Resolve a label-relative position string against a live label table.
- * Handles "label", "label+=n", "label-=n". Unknown labels auto-create at the
- * current playhead (cursor) — GSAP's behavior when a tween references a label
- * that hasn't been added yet. Returns null when not a label form.
+ * Handles "label", "label+=n", "label-=n" (including kebab-case and digit-prefixed
+ * labels). Unknown labels auto-create at the current playhead (cursor) — GSAP's
+ * behavior when a tween references a label that hasn't been added yet. Labels with
+ * an unresolved addLabel position are stored as null and stay unresolved.
+ * Returns null when not a label form.
  */
 function resolveLabelPosition(
   pos: string,
-  labels: Map<string, number>,
+  labels: Map<string, number | null>,
   cursor: number,
 ): number | null {
-  const m = /^([A-Za-z_$][\w$]*)\s*(?:([+-])=\s*([\d.]+))?$/.exec(pos.trim());
-  if (!m) return null;
-  const name = m[1]!;
-  let base = labels.get(name);
-  if (base === undefined) {
-    base = cursor; // auto-create label at the current end-of-timeline
-    labels.set(name, base);
+  const trimmed = pos.trim();
+  if (
+    trimmed === "" ||
+    trimmed.startsWith("__raw:") ||
+    trimmed.startsWith("<") ||
+    trimmed.startsWith(">") ||
+    trimmed.startsWith("+=") ||
+    trimmed.startsWith("-=") ||
+    STRICT_NUMBER_RE.test(trimmed)
+  ) {
+    return null;
   }
-  if (m[2] && m[3]) {
-    const n = Number.parseFloat(m[3]);
-    if (Number.isFinite(n)) return m[2] === "+" ? base + n : base - n;
+  const offsetMatch = /^(.*?)([+-])=(.+)$/.exec(trimmed);
+  const name = offsetMatch ? offsetMatch[1]!.trim() : trimmed;
+  if (!name) return null;
+  let delta = 0;
+  if (offsetMatch) {
+    const parsedDelta = parseStrictNumber(offsetMatch[3]!);
+    if (parsedDelta === null) return null;
+    delta = offsetMatch[2] === "+" ? parsedDelta : -parsedDelta;
   }
-  return base;
+  if (!labels.has(name)) {
+    const numericBase = parseStrictNumber(name);
+    if (numericBase !== null) return numericBase + delta;
+    labels.set(name, cursor); // auto-create label at the current end-of-timeline
+    return cursor + delta;
+  }
+  const base = labels.get(name);
+  return base === null || base === undefined ? null : base + delta;
+}
+
+function resolvePositionExpr(
+  pos: string,
+  cursor: number,
+  prevStart: number,
+  prevEnd: number,
+  labels: Map<string, number | null>,
+): number | null {
+  const trimmed = pos.trim();
+  if (labels.has(trimmed)) return labels.get(trimmed) ?? null;
+  return (
+    resolvePositionString(trimmed, cursor, prevStart, prevEnd) ??
+    resolveLabelPosition(trimmed, labels, cursor)
+  );
 }
 
 /** Resolve a single tween's unresolved start time against the live cursor/labels. */
@@ -1789,17 +1842,30 @@ function resolveAnimStart(
   anim: Omit<GsapAnimation, "id">,
   cursor: number,
   prevStart: number,
-  labels: Map<string, number>,
+  prevEnd: number,
+  labels: Map<string, number | null>,
 ): number | null {
   if (anim.implicitPosition) return cursor;
   if (typeof anim.position === "number") return anim.position;
   if (typeof anim.position === "string") {
-    return (
-      resolveLabelPosition(anim.position, labels, cursor) ??
-      resolvePositionString(anim.position, cursor, prevStart)
-    );
+    return resolvePositionExpr(anim.position, cursor, prevStart, prevEnd, labels);
   }
   return cursor;
+}
+
+function tweenDelay(anim: Omit<GsapAnimation, "id">): number {
+  const delay = anim.inspectionTiming?.delay;
+  return typeof delay === "number" ? delay : 0;
+}
+
+function tweenTotalDuration(anim: Omit<GsapAnimation, "id">, duration: number): number {
+  if (anim.method === "set") return 0;
+  const repeat =
+    typeof anim.inspectionTiming?.repeat === "number" ? anim.inspectionTiming.repeat : 0;
+  if (repeat <= 0) return duration;
+  const repeatDelay =
+    typeof anim.inspectionTiming?.repeatDelay === "number" ? anim.inspectionTiming.repeatDelay : 0;
+  return duration * (repeat + 1) + repeatDelay * repeat;
 }
 
 function resolveTimelinePositions(
@@ -1808,23 +1874,34 @@ function resolveTimelinePositions(
 ): void {
   let cursor = 0;
   let prevStart = 0;
+  let prevEnd = 0;
+  let prevEndNoRepeat = 0;
+  let hasInfiniteRepeat = false;
+  const effectiveCursor = () => (hasInfiniteRepeat ? prevEndNoRepeat : cursor);
   // Once a tween's start or duration is unknown, the timeline end is unknown:
   // every later position that reads the cursor, the previous start or a label is unresolved.
   let cursorKnown = true;
-  const labels = new Map<string, number>();
+  const labels = new Map<string, number | null>();
   // Interleave addLabel definitions with tweens by source order so labels are
   // available exactly when later tweens reference them.
   let labelIdx = 0;
   const sortedLabels = [...labelDefs].sort((a, b) => a.order - b.order);
 
   const defineLabel = (def: AddLabelDef): void => {
-    let value: number;
-    if (typeof def.position === "number") value = def.position;
-    else if (!cursorKnown) return;
-    else if (typeof def.position === "string") {
-      value = resolveLabelPosition(def.position, labels, cursor) ?? cursor;
-    } else value = cursor; // no position ⇒ end of timeline
-    labels.set(def.name, Math.max(0, value));
+    if (typeof def.position === "number") {
+      labels.set(def.name, Math.max(0, def.position));
+      return;
+    }
+    if (def.positionUnresolved || !cursorKnown) {
+      labels.set(def.name, null);
+      return;
+    }
+    const baseCursor = effectiveCursor();
+    const value =
+      typeof def.position === "string"
+        ? resolvePositionExpr(def.position, baseCursor, prevStart, prevEnd, labels)
+        : baseCursor; // no position ⇒ end of timeline
+    labels.set(def.name, value === null ? null : Math.max(0, value));
   };
 
   anims.forEach((anim, i) => {
@@ -1843,15 +1920,23 @@ function resolveTimelinePositions(
     }
 
     const duration = anim.method === "set" ? 0 : (anim.duration ?? GSAP_DEFAULT_DURATION);
+    const totalDuration = tweenTotalDuration(anim, duration);
     const readsCursor = anim.implicitPosition || typeof anim.position !== "number";
     const start =
-      cursorKnown || !readsCursor ? resolveAnimStart(anim, cursor, prevStart, labels) : null;
+      cursorKnown || !readsCursor
+        ? resolveAnimStart(anim, effectiveCursor(), prevStart, prevEnd, labels)
+        : null;
 
     if (start == null || anim.durationUnresolved) cursorKnown = false;
     if (start != null) {
       anim.resolvedStart = Math.max(0, start);
-      prevStart = anim.resolvedStart;
-      cursor = Math.max(cursor, anim.resolvedStart + duration);
+      prevStart = Math.max(0, anim.resolvedStart + tweenDelay(anim));
+      prevEndNoRepeat = prevStart + duration;
+      prevEnd = prevStart + totalDuration;
+      if (typeof anim.inspectionTiming?.repeat === "number" && anim.inspectionTiming.repeat < 0) {
+        hasInfiniteRepeat = true;
+      }
+      cursor = Math.max(cursor, prevEnd);
     }
   });
 
@@ -1901,10 +1986,15 @@ function collectAddLabelDefs(
       const nameNode = node.arguments?.[0];
       const name = typeof nameNode?.value === "string" ? nameNode.value : undefined;
       if (!name) return;
-      // position may be numeric, a label-relative string, or omitted.
-      const posVal = resolveNode(node.arguments?.[1], scope);
+      // position may be numeric, a label/relative string, or omitted.
+      const posArg = node.arguments?.[1];
+      const posVal = resolveNode(posArg, scope);
+      const isExplicitUndefined =
+        posArg?.type === "Identifier" && posArg.name === "undefined" && !scope.has("undefined");
       const position =
         typeof posVal === "number" || typeof posVal === "string" ? posVal : undefined;
+      const positionUnresolved =
+        posArg !== undefined && !isExplicitUndefined && position === undefined;
       // Same coordinate space as callSiteStart: a label cloned into an inlined
       // helper keeps the declaration's own offset unless tagTimelineCalls stamped it.
       const labelStart: number | undefined = node.__hfSiteStart ?? callee.property?.start;
@@ -1914,7 +2004,12 @@ function collectAddLabelDefs(
         order = callKeys.findIndex((k) => comesAfter(k.site, k.order, labelStart, labelOrder));
         if (order === -1) order = sortedCalls.length;
       }
-      defs.push({ name, position, order });
+      defs.push({
+        name,
+        position,
+        ...(positionUnresolved ? { positionUnresolved: true } : {}),
+        order,
+      });
     },
   });
   return defs;
@@ -2109,6 +2204,83 @@ export function findTimelineScript<T extends { textContent: string | null }>(
     scripts.find((script) => /\.(set|to)\(/.test(text(script))) ??
     null
   );
+}
+
+const isTimelineRegistry = (node: any): boolean =>
+  node?.type === "MemberExpression"
+    ? !node.computed && node.property.name === "__timelines"
+    : node?.type === "Identifier" && node.name === "__timelines";
+
+/** `registry = registry || {}`, `registry ??= {}` or `!registry`: uses that name no timeline. */
+function isRegistrySetup(parent: any, outer: any): boolean {
+  const isEmpty = (node: any) => node.type === "ObjectExpression" && node.properties.length === 0;
+  if (parent.type === "UnaryExpression") return true;
+  if (parent.type === "LogicalExpression")
+    return isEmpty(parent.right) && isTimelineRegistry(outer.left);
+  if (parent.type !== "AssignmentExpression" || outer.type !== "ExpressionStatement") return false;
+  const { right } = parent;
+  return isEmpty(right) || (right.type === "LogicalExpression" && isTimelineRegistry(right.left));
+}
+
+/** The registry reached or filled in a way that hides which timeline is registered. */
+function hidesRegistry(node: any): boolean {
+  if (node.type === "Literal") return node.value === "__timelines";
+  return (
+    node.type === "ObjectPattern" &&
+    node.properties.some((property: any) => property.key?.name === "__timelines")
+  );
+}
+
+/** Names bound exactly once in a script, to plain text no other script can change, with the scope they are seen in. */
+function collectFixedTexts(ast: any): Map<string, { text: string; scope: any }> {
+  const bound = new Map<string, number>();
+  const texts = new Map<string, { text: string; scope: any }>();
+  const bind = (name: string) => bound.set(name, (bound.get(name) ?? 0) + 1);
+  acornWalk.fullAncestor(ast, (node: any, _: unknown, path: any[], type: string) => {
+    if (type === "VariablePattern") bind(node.name);
+    if (/^For(In|Of)Statement$/.test(node.type) && node.left.type === "Identifier")
+      bind(node.left.name);
+    if (node.type !== "VariableDeclarator" || typeof node.init?.value !== "string") return;
+    const { kind } = path.at(-2);
+    const scope = enclosingScopeNodeFromAncestors(path, kind !== "var");
+    if (kind === "const" || scope.type !== "Program")
+      texts.set(node.id.name, { text: node.init.value, scope });
+  });
+  for (const name of texts.keys()) if (bound.get(name) !== 1) texts.delete(name);
+  return texts;
+}
+
+function readSoleTimelineId(ast: any): string | null {
+  const texts = collectFixedTexts(ast);
+  const ids = new Set<unknown>();
+  const idOf = ({ computed, property }: any, path: any[]) => {
+    if (!computed) return property.name;
+    if (property.type !== "Identifier") return property.value;
+    const fixed = texts.get(property.name);
+    return fixed && path.includes(fixed.scope) ? fixed.text : undefined;
+  };
+  acornWalk.fullAncestor(ast, (node: any, _: unknown, path: any[]) => {
+    if (hidesRegistry(node)) ids.add(undefined);
+    if (!isTimelineRegistry(node)) return;
+    const [outer, parent] = path.filter((entry, i) => entry !== path[i + 1]).slice(-3, -1);
+    const isKey = parent.type === "MemberExpression";
+    if (isKey && outer.type === "AssignmentExpression" && outer.left === parent)
+      ids.add(idOf(parent, path));
+    else if (isKey ? /Pattern|Property/.test(outer.type) : !isRegistrySetup(parent, outer))
+      ids.add(undefined);
+  });
+  const [id] = ids;
+  return ids.size === 1 && typeof id === "string" ? id : null;
+}
+
+/** The one id a script registers its timeline for, or null when any use of the registry leaves that in doubt. */
+export function soleTimelineId(script: string): string | null {
+  if (!script.includes("__timelines")) return null;
+  try {
+    return readSoleTimelineId(parseProgram(script));
+  } catch {
+    return null; // Not a script, or nested too deep to walk.
+  }
 }
 
 export function parseGsapScriptAcorn(script: string): ParsedGsap {

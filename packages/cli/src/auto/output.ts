@@ -2,12 +2,21 @@
 // sharing their data with another name) at the names Auto uses: a write replaces what is at its name, never writes
 // through it, and a folder on the way that is a link is refused.
 import { randomBytes } from "node:crypto";
-import { type BigIntStats, constants, lstatSync, mkdirSync, readdirSync, statSync } from "node:fs";
+import {
+  accessSync,
+  type BigIntStats,
+  constants,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  statSync,
+} from "node:fs";
 import { appendFile, copyFile, cp, rm } from "node:fs/promises";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve, sep } from "node:path";
 import { createStagingDir } from "@hyperframes/core/atomic-file";
 import { renameRidingWindowsHolds, replaceFile } from "../media-use/lib/link-safe-write.mjs";
 import { Refused } from "./refused.js";
+import { pathArg } from "../utils/shellArg.js";
 
 /** The one rule for every folder Auto reads or writes: a link is allowed only at or above `base` (the project root),
  * never between `base` and `dir`. */
@@ -103,9 +112,15 @@ export async function appendTo(file: string, text: string): Promise<void> {
 
 export function onlyRealEntries(dir: string): boolean {
   try {
-    return readdirSync(dir, { withFileTypes: true, recursive: true }).every(
-      (entry) => entry.isDirectory() || entry.isFile(),
-    );
+    const template = join(dir, "template");
+    for (const entry of readdirSync(dir, { withFileTypes: true, recursive: true })) {
+      if (entry.isDirectory()) continue;
+      if (!entry.isFile()) return false;
+      // Layout copies every template asset, including files the picker never opens.
+      if (entry.parentPath === template || entry.parentPath.startsWith(template + sep))
+        accessSync(join(entry.parentPath, entry.name), constants.R_OK);
+    }
+    return true;
   } catch {
     return false;
   }
@@ -176,8 +191,8 @@ function outsideRefusal(
 ): string {
   const inProject = join(project, ".hyperframes", "auto");
   if (make)
-    return `${dir} is outside the project; Auto keeps its work folder in the project. Leave out --out, or use ${inProject}.`;
+    return `${dir} is outside the project; Auto keeps its work folder in the project. Leave out --out, or use --out ${pathArg(inProject) ?? "<that folder>"}.`;
   if (byCurrentFolder)
     return `${dir} is outside the project, which is the current folder when no --project is given. Pass --project with the project folder that holds it.`;
-  return `${dir} is outside the project ${project}; Auto keeps its work folder in the project. Use --work ${inProject}.`;
+  return `${dir} is outside the project ${project}; Auto keeps its work folder in the project. Use --work ${pathArg(inProject) ?? "<that folder>"}.`;
 }

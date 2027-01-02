@@ -14,6 +14,8 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { lintHyperframeHtml } from "@hyperframes/lint";
 import { isClipVisibleAt } from "@hyperframes/core";
+import { parseAudioElements, parseVideoElements } from "@hyperframes/engine";
+import { parseHTML } from "@hyperframes/parsers/linkedom";
 import { beforeAll, describe, expect, it } from "vitest";
 import { layLive } from "../auto/layout.js";
 import { Work } from "../auto/work.js";
@@ -208,6 +210,31 @@ describe.concurrent("timeline edit command", () => {
       else expect(html).toContain(marker);
     } finally {
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    ["move", ["#clip", "+1"], { start: 2, duration: 4 }, null],
+    ["trim", ["#clip", "--duration", "1"], { start: 1, duration: 1 }, null],
+    ["set", ["#clip", "track=3"], { start: 1, duration: 4, trackIndex: 3 }, null],
+    ["split", ["#clip", "3"], { start: 1, duration: 2 }, { start: 3, duration: 2 }],
+    ["duplicate", ["#clip"], { start: 1, duration: 4 }, { start: 5, duration: 4 }],
+  ])("executes %s on a timed svg and a timed shape in one", async (verb, args, clip, copy) => {
+    const timed = 'id="clip" data-start="1" data-duration="4" data-track-index="0"';
+    for (const body of [`<svg ${timed}><rect></rect></svg>`, `<svg><rect ${timed}></rect></svg>`]) {
+      const dir = project();
+      try {
+        const source = `<div data-composition-id="main" data-duration="12">${body}</div>`;
+        writeFileSync(join(dir, "index.html"), source);
+        const result = await run(dir, verb, ...args);
+        expect(result.status, result.stdout).toBe(0);
+        const { after } = JSON.parse(result.stdout) as { after: Array<{ ref: string }> };
+        expect(after.find((row) => row.ref === "#clip")).toMatchObject(clip);
+        const copies = after.filter((row) => /^#clip-(2|copy)$/.test(row.ref));
+        expect(copies).toEqual(copy ? [expect.objectContaining(copy)] : []);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
     }
   });
 
@@ -425,6 +452,25 @@ describe.concurrent("timeline edit command", () => {
     }
   });
 
+  it("reads a number in an apply edit as it reads the same value in text", async () => {
+    const applied = async (start: unknown, end: unknown) => {
+      const dir = project();
+      try {
+        const planPath = join(dir, "edits.json");
+        writeFileSync(planPath, JSON.stringify([{ verb: "delete", ref: "#clip", start, end }]));
+        const result = await run(dir, "apply", planPath);
+        return { status: result.status, html: readFileSync(join(dir, "index.html"), "utf8") };
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    };
+    const asText = await applied("1.5", "2");
+    expect(asText.status).toBe(0);
+    expect(asText.html).toContain('id="clip"');
+    expect(await applied(1.5, 2)).toEqual(asText);
+    expect((await applied(null, 2)).status).toBe(2);
+  });
+
   it("uses the next free numeric split suffix on repeat", async () => {
     const dir = project();
     try {
@@ -561,6 +607,71 @@ describe.concurrent("timeline edit command", () => {
     }
   });
 
+  const ramp = (t: number) =>
+    JSON.stringify({ version: 1, lanes: [{ target: "volume", points: [{ t, v: 0.5 }] }] });
+  it.each([
+    ["a video", "video", 'data-media-start="0.5"', "2", { "data-media-start": "1.5" }],
+    ["a video with no in-point", "video", "", "2", { "data-media-start": "1" }],
+    [
+      "a video at double speed",
+      "video",
+      'data-media-start="0.5" data-playback-rate="2"',
+      "2",
+      { "data-media-start": "2.5" },
+    ],
+    ["a scene", "div", 'data-composition-src="s.html"', "2", { "data-playback-start": "1" }],
+    [
+      "a sound's volume lane",
+      "audio",
+      `data-automation='${ramp(3)}'`,
+      "2",
+      { "data-media-start": "1", "data-automation": ramp(2) },
+    ],
+    [
+      "a start moved earlier",
+      "video",
+      'data-media-start="0.5"',
+      "0.5",
+      { "data-media-start": "0" },
+    ],
+    ["a card", "div", "", "2", { "data-media-start": null, "data-playback-start": null }],
+  ])("trims the start of %s, keeping its end and its content in place", async (...row) => {
+    const [, tag, attrs, start, expected] = row;
+    const dir = project();
+    try {
+      const file = join(dir, "index.html");
+      writeFileSync(
+        file,
+        `<div data-composition-id="main" data-duration="12"><${tag} id="a" ${attrs} data-start="1" data-duration="4" data-track-index="0"></${tag}></div>`,
+      );
+      const result = await run(dir, "trim", "#a", "--start", start);
+      expect(result.status, result.stdout).toBe(0);
+      const html = readFileSync(file, "utf8");
+      const el = parseHTML(html).document.getElementById("a")!;
+      expect(el.getAttribute("data-start")).toBe(start);
+      expect(Number(start) + Number(el.getAttribute("data-duration"))).toBe(5);
+      for (const [name, value] of Object.entries(expected))
+        expect(el.getAttribute(name), name).toBe(value);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses a start trim that would play from before the media's first frame", async () => {
+    const dir = project();
+    try {
+      const file = join(dir, "index.html");
+      const source = `<div data-composition-id="main" data-duration="12"><video id="a" data-media-start="0.5" data-start="2" data-duration="4"></video></div>`;
+      writeFileSync(file, source);
+      const result = await run(dir, "trim", "#a", "--start", "1");
+      expect(result.status).toBe(2);
+      expect(result.stdout).toContain("use move to shift the clip");
+      expect(readFileSync(file, "utf8")).toBe(source);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("trims to frame 20 at 30 fps so that frame shows the next clip and not this one", async () => {
     const dir = project();
     try {
@@ -574,6 +685,53 @@ describe.concurrent("timeline edit command", () => {
       ]);
       expect(visibleAt(html, 19 / 30, ["a", "b"])).toEqual(["a"]);
       expect(visibleAt(html, 20 / 30, ["a", "b"])).toEqual(["b"]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("removes stale data-end on video and audio clips so parsed timing matches the trim", async () => {
+    const dir = project();
+    try {
+      const file = join(dir, "index.html");
+      writeFileSync(
+        file,
+        `<div data-composition-id="main" data-duration="12"><video id="clip" src="a.mp4" data-start="0" data-end="10" data-track-index="0" muted></video><audio id="vo" src="vo.wav" data-start="0" data-end="5" data-track-index="1"></audio></div>`,
+      );
+      const vidRes = await run(dir, "trim", "#clip", "--start", "2", "--end", "6");
+      expect(vidRes.status, vidRes.stderr).toBe(0);
+      const audRes = await run(dir, "trim", "#vo", "--start", "5", "--duration", "4");
+      expect(audRes.status, audRes.stderr).toBe(0);
+
+      const html = readFileSync(file, "utf8");
+      expect(html).not.toContain("data-end=");
+      const videos = parseVideoElements(html);
+      expect(videos).toHaveLength(1);
+      expect(videos[0]).toMatchObject({ start: 2, end: 6 });
+      const audios = parseAudioElements(html);
+      expect(audios).toHaveLength(1);
+      expect(audios[0]).toMatchObject({ start: 5, end: 9 });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps data-layer and track assignment untouched when trimming a data-end clip", async () => {
+    const dir = project();
+    try {
+      const file = join(dir, "index.html");
+      writeFileSync(
+        file,
+        `<div data-composition-id="main" data-duration="12"><div id="clip" data-start="0" data-end="10" data-layer="2"></div><div id="n" data-start="0" data-duration="3" data-track-index="2"></div></div>`,
+      );
+      const first = await run(dir, "trim", "#clip", "--start", "2", "--end", "6");
+      expect(first.status, first.stderr).toBe(0);
+      const second = await run(dir, "trim", "#clip", "--end", "5");
+      expect(second.status, second.stderr).toBe(0);
+      const el = parseHTML(readFileSync(file, "utf8")).document.getElementById("clip");
+      expect(el?.getAttribute("data-end")).toBeNull();
+      expect(el?.getAttribute("data-layer")).toBe("2");
+      expect(el?.getAttribute("data-track-index")).toBeNull();
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -646,6 +804,34 @@ describe.concurrent("timeline edit command", () => {
     }
   });
 
+  it.each([
+    {
+      name: "moves a clip to end exactly with the film",
+      start: "10",
+      args: ["move", "#outro", "19.8"],
+      after: { ref: "#outro", start: 19.8, duration: 6.4 },
+    },
+    {
+      name: "duplicates the clip that ends the film",
+      start: "19.8",
+      args: ["duplicate", "#outro"],
+      after: { ref: "#outro-copy", start: 19.8 + 6.4, duration: 6.4 },
+    },
+  ])("$name when the float sum lands just past it", async ({ start, args, after }) => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-timeline-film-end-"));
+    try {
+      writeFileSync(
+        join(dir, "index.html"),
+        `<div data-composition-id="main" data-duration="26.2"><div id="outro" data-start="${start}" data-duration="6.4" data-track-index="0"></div></div>`,
+      );
+      const result = await run(dir, ...args);
+      expect(result.status, result.stdout).toBe(0);
+      expect(JSON.parse(result.stdout).after).toContainEqual(expect.objectContaining(after));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("snaps a known project fps to one frame", async () => {
     const dir = project();
     try {
@@ -666,6 +852,66 @@ describe.concurrent("timeline edit command", () => {
         start: 1.1,
       });
       expect(readFileSync(join(dir, "index.html"), "utf8")).toContain('data-start="1.1"');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("lines a clip up with a clip in another file at the time it plays in the film", async () => {
+    const dir = batchProject().dir;
+    writeFileSync(
+      join(dir, "index.html"),
+      `<div data-composition-id="main" data-duration="20"><div id="clip" data-start="12" data-duration="2" data-track-index="0"></div><div id="scene" data-composition-id="scene" data-composition-src="compositions/scene.html" data-start="4.1" data-duration="10" data-track-index="1"></div></div>`,
+    );
+    writeFileSync(
+      join(dir, "compositions/scene.html"),
+      `<div data-composition-id="scene"><div id="nested" data-start="3" data-duration="2" data-track-index="0"></div></div>`,
+    );
+    const timing = (file: string, id: string) => {
+      const clip = parseHTML(readFileSync(join(dir, file), "utf8")).document.getElementById(id);
+      return [clip?.getAttribute("data-start"), clip?.getAttribute("data-duration")];
+    };
+    try {
+      expect((await run(dir, "move", "#clip", "after:#nested")).status).toBe(0);
+      expect(timing("index.html", "clip")).toEqual(["9.1", "2"]);
+      expect((await run(dir, "move", "#nested", "start-of:#clip")).status).toBe(0);
+      expect(timing("compositions/scene.html", "nested")).toEqual(["5", "2"]);
+      expect((await run(dir, "trim", "#nested", "--end", "end")).status).toBe(0);
+      expect(timing("compositions/scene.html", "nested")).toEqual(["5", "5"]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    [
+      "ends a clip where a scene that starts partway in ends",
+      `data-start="4" data-media-start="5" data-duration="6"`,
+      `<div id="nested" data-start="5" data-duration="3" data-track-index="0"></div>`,
+      ["trim", "#nested", "--end", "end"],
+      ["5", "6"],
+    ],
+    [
+      "keeps a legacy video on the film's clock",
+      `data-start="4" data-duration="20"`,
+      `<video id="nested" src="a.mp4" data-hf-media-start-basis="global" data-start="6" data-duration="1" data-track-index="0"></video>`,
+      ["move", "#nested", "after:#clip"],
+      ["14", "1"],
+    ],
+  ])("%s", async (_, scene, nested, edit, expected) => {
+    const dir = batchProject().dir;
+    writeFileSync(
+      join(dir, "index.html"),
+      `<div data-composition-id="main" data-duration="30"><div id="clip" data-start="12" data-duration="2" data-track-index="0"></div><div id="scene" data-composition-id="scene" data-composition-src="compositions/scene.html" ${scene} data-track-index="1"></div></div>`,
+    );
+    const file = join(dir, "compositions/scene.html");
+    writeFileSync(file, `<div data-composition-id="scene">${nested}</div>`);
+    try {
+      expect((await run(dir, ...edit)).status).toBe(0);
+      const clip = parseHTML(readFileSync(file, "utf8")).document.getElementById("nested");
+      expect(["data-start", "data-duration"].map((name) => clip?.getAttribute(name))).toEqual(
+        expected,
+      );
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

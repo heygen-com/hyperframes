@@ -208,6 +208,18 @@ it("holds a full-size native snapshot through original-source provider replaceme
   expect(video.currentTime).toBe(3);
 });
 
+it("gives the place back once the browser has the picture, though the page calls the video not ready", async () => {
+  const { session, video, request } = fixture();
+  (await session.prepare(request, new AbortController().signal))!.present();
+  session.clear(new Set([video]));
+  expect(getPausedVideoFrame(video)).not.toBeNull();
+
+  Object.assign(video, { browserReadyState: 4 });
+  Object.defineProperty(video, "readyState", { value: 1 });
+  video.dispatchEvent(new Event("canplay"));
+  expect(getPausedVideoFrame(video)).toBeNull();
+});
+
 it("cancels a retained native observer when a new paused picture replaces it", async () => {
   const proto = HTMLVideoElement.prototype;
   const original = Object.getOwnPropertyDescriptor(proto, "requestVideoFrameCallback");

@@ -102,6 +102,16 @@ describe("registry blocks", () => {
     }
   });
 
+  it("keeps identical US boundary data in each independently installed map", () => {
+    const atlases = ["us-map", "us-map-flow", "us-map-bubble"].map((id) => {
+      const html = readFileSync(join(blocksDir, id, `${id}.html`), "utf8");
+      const atlas = html.match(/\{"type":"Topology".*\}/)?.[0];
+      expect(atlas, id).toBeDefined();
+      return atlas;
+    });
+    expect(new Set(atlases).size).toBe(1);
+  });
+
   it("installs every local script referenced by a block composition", () => {
     const missing: string[] = [];
 

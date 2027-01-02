@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import {
   appendFileSync,
   existsSync,
+  linkSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
@@ -127,6 +128,90 @@ describe("generate", () => {
     expect(
       urlOf({ id: "a", status: "completed", video_url: "ftp://no" }, ["video_url"]),
     ).toBeNull();
+  });
+
+  it.each(["manifest.jsonl", "index.md"])(
+    "protects the reference when %s is a hard link to it",
+    (name) => {
+      const dir = mkdtempSync(join(tmpdir(), "hf-generate-record-"));
+      try {
+        const ref = join(dir, "source.png");
+        writeFileSync(join(dir, "index.html"), "<html></html>");
+        writeFileSync(ref, "original");
+        mkdirSync(join(dir, ".media"));
+        linkSync(ref, join(dir, ".media", name));
+        expect(() =>
+          checkRequest({
+            type: "image",
+            prompt: "dot",
+            references: [ref],
+            out: join(dir, "output.png"),
+          }),
+        ).toThrow(/input/);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it("normalizes the output before pricing a request", () => {
+    const ref = join(project, "input.png");
+    writeFileSync(ref, "original");
+    expect(() =>
+      checkRequest({
+        type: "image",
+        prompt: "dot",
+        references: [ref],
+        out: ref.replace("input.png", "missing/../input.png"),
+      }),
+    ).toThrow(/--out/);
+  });
+
+  it.each([
+    ["video", "video", "source.mp4"],
+    ["photo", "image", "portrait.png"],
+    ["firstFrame", "image", "frame.png"],
+    ["references", "music", "source.mp3"],
+  ] as const)(
+    "protects a supplied %s even when the route only uses the prompt",
+    (field, type, name) => {
+      const out = join(project, name);
+      writeFileSync(out, "original");
+      const media = field === "references" ? [out] : out;
+      expect(() => checkRequest({ type, prompt: "dot", [field]: media, out })).toThrow(/--out/);
+    },
+  );
+
+  it("protects a motion guide from the generated video", () => {
+    const video = join(project, "source.mp4");
+    const audio = join(project, "speech.mp3");
+    const motion = join(project, "guide.mp4");
+    for (const file of [video, audio, motion]) writeFileSync(file, "original");
+    expect(() => checkRequest({ type: "lipsync", video, audio, motion, out: motion })).toThrow(
+      /--out/,
+    );
+  });
+
+  it("preserves a reference picture when it is also the output", async () => {
+    const ref = join(project, "original.png");
+    const sharp = await loadSharp("test");
+    const original = await sharp({
+      create: { width: 16, height: 16, channels: 3, background: "#ded" },
+    })
+      .png()
+      .toBuffer();
+    writeFileSync(ref, original);
+    const request = vi.fn(async () =>
+      json({
+        data: { id: "img", status: "completed", images: [{ url: "https://files.test/new.png" }] },
+      }),
+    );
+    vi.stubGlobal("fetch", request);
+    await expect
+      .soft(generate({ type: "image", prompt: "dot", references: [ref], out: ref }))
+      .rejects.toThrow(/--out/);
+    expect.soft(request).not.toHaveBeenCalled();
+    expect(readFileSync(ref)).toEqual(original);
   });
 
   it.skipIf(!ffmpeg)("edits a picture from a reference, downloads it and records it", async () => {
@@ -1539,6 +1624,29 @@ describe("generate", () => {
         expect((err as Fix).fix).toBe("run the same command with --model avatar_iv");
       },
     );
+  });
+
+  it("prices a Chinese, Japanese or Korean script by its syllables, not by its spaces", () => {
+    const look = {
+      type: "avatar",
+      avatar: "look-6",
+      out: "a.mp4",
+      model: "heygen-avatar-6",
+    } as const;
+    const zh = "今天我们来聊一聊黄金价格为什么一直上涨。".repeat(3).slice(0, 50);
+    const ja = "きょうはきんのかかくについてはなします。".repeat(3).slice(0, 50);
+    const ko = "오늘은 금값이 왜 계속 오르는지 이야기해 볼게요";
+    const zhPrice = priceOf({ ...look, script: zh });
+    expect(creditsOf(zhPrice)).toBe(450);
+    expect(zhPrice.basis).toContain("about 9 s from 48 syllables");
+    expect(creditsOf(priceOf({ ...look, script: ja }))).toBe(450);
+    const longMarks = priceOf({ ...look, script: "スーパーのコーヒー" });
+    expect(longMarks.basis).toContain("about 1 s from 9 syllables");
+    expect(creditsOf(longMarks)).toBe(50);
+    expect(priceOf({ ...look, script: `${ko} OK` }).basis).toContain(
+      "from 1 words and 20 syllables",
+    );
+    expect(creditsOf(priceOf({ type: "voice", out: "a.mp3", script: ko }))).toBe(5);
   });
 
   it("prices an avatar at the engine it sends", () => {

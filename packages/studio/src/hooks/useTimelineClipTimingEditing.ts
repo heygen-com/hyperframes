@@ -4,16 +4,14 @@ import { toAuthoredStart, toCompositionTime } from "../player/store/timelineElem
 import {
   persistTimelineEdit,
   formatTimelineAttributeNumber,
-  extendRootDurationIfNeeded,
   buildTimelineMoveTimingPatch,
   buildTimelineResizeTimingPatch,
   type PersistTimelineEditInput,
 } from "./timelineEditingHelpers";
 import {
-  captureDurationRollback,
+  applyPreviewTimingDuration,
   patchIframeDomTiming,
   patchIframeTrim,
-  syncPreviewContentDuration,
 } from "./previewTimingPatch";
 import {
   finishClipTimingFallback,
@@ -153,13 +151,11 @@ export function useTimelineClipTimingEditing({
 
         if (!startChanged && !trackChanged) return Promise.resolve();
 
-        // Snapshot the duration BEFORE the optimistic updates below so a failed
-        // persist can roll the readout + live root back (see captureDurationRollback).
-        const rollbackDuration = captureDurationRollback(previewIframeRef.current);
-        // Read before the readout sync below: the SDK path (setTiming) can't grow the root duration.
-        const needsExtension = extendRootDurationIfNeeded(updates.start + element.duration);
-        // Optimistic duration readout from the just-patched live DOM (grows and shrinks).
-        syncPreviewContentDuration(previewIframeRef.current);
+        const { needsExtension, rollbackDuration } = applyPreviewTimingDuration(
+          previewIframeRef.current,
+          activeCompPath,
+          [{ element, start: updates.start }],
+        );
 
         const buildMovePatches: PersistTimelineEditInput["buildPatches"] = (original, target) => {
           // Persist lane changes too — data-start-only writes let reload snap the lane back.
@@ -271,13 +267,11 @@ export function useTimelineClipTimingEditing({
         updates,
         activeCompPath,
       );
-      // Snapshot the duration BEFORE the optimistic updates below so a failed
-      // persist can roll the readout + live root back (see captureDurationRollback).
-      const rollbackDuration = captureDurationRollback(previewIframeRef.current);
-      // Read before the readout sync below: the SDK path (setTiming) can't grow the root duration.
-      const needsExtension = extendRootDurationIfNeeded(updates.start + updates.duration);
-      // Optimistic duration readout from the just-patched live DOM (grows and shrinks).
-      syncPreviewContentDuration(previewIframeRef.current);
+      const { needsExtension, rollbackDuration } = applyPreviewTimingDuration(
+        previewIframeRef.current,
+        activeCompPath,
+        [{ element, start: updates.start, duration: updates.duration }],
+      );
       const targetPath = element.sourceFile || activeCompPath || "index.html";
       const buildResizePatches: PersistTimelineEditInput["buildPatches"] = (original, target) => {
         return buildTimelineResizeTimingPatch(original, target, element, updates);

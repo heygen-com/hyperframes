@@ -195,6 +195,160 @@ describe("setTiming on linked clips", () => {
     });
   });
 
+  describe("a start edit that would push a linked partner before 0", () => {
+    const JCUT_HTML = LINKED_HTML.replace(
+      'data-hf-id="hf-talk-audio" src="talk.mp4" data-link="lk-1" data-start="2" data-duration="6"',
+      'data-hf-id="hf-talk-audio" src="talk.mp4" data-link="lk-1" data-start="1" data-duration="7"',
+    );
+
+    it("refuses atomically before any mutation so the linked pair cannot desync", async () => {
+      const comp = await openComposition(JCUT_HTML);
+      comp.setTiming("hf-music", { start: 1 });
+      const before = comp.serialize();
+      expect(comp.can({ type: "setTiming", target: "hf-talk", start: 0.5 })).toMatchObject({
+        ok: false,
+        code: "E_LINKED_PARTNER_CROSSED",
+      });
+      expect(() => comp.setTiming("hf-talk", { start: 0.5 })).toThrow(
+        /linked audio would start before 0/i,
+      );
+      expect(comp.serialize()).toBe(before);
+      comp.undo();
+      expect(attr(comp.serialize(), "hf-music", "data-start")).toBe("0");
+      expect(comp.canUndo()).toBe(false);
+    });
+
+    it("allows moving a linked partner onto 0, including across float noise (0.1 + 0.3 - 0.4)", async () => {
+      const comp = await openComposition(JCUT_HTML);
+      expect(comp.can({ type: "setTiming", target: "hf-talk", start: 1 }).ok).toBe(true);
+      comp.setTiming("hf-talk", { start: 1 });
+      expect(attr(comp.serialize(), "hf-talk", "data-start")).toBe("1");
+      expect(attr(comp.serialize(), "hf-talk-audio", "data-start")).toBe("0");
+
+      const floatHtml = LINKED_HTML.replace(
+        'data-hf-id="hf-talk" src="talk.mp4" muted data-link="lk-1" data-start="2" data-duration="6"',
+        'data-hf-id="hf-talk" src="talk.mp4" muted data-link="lk-1" data-start="0.4" data-duration="6"',
+      ).replace(
+        'data-hf-id="hf-talk-audio" src="talk.mp4" data-link="lk-1" data-start="2" data-duration="6"',
+        'data-hf-id="hf-talk-audio" src="talk.mp4" data-link="lk-1" data-start="0.1" data-duration="6.3"',
+      );
+      const floatComp = await openComposition(floatHtml);
+      expect(floatComp.can({ type: "setTiming", target: "hf-talk", start: 0.3 }).ok).toBe(true);
+      floatComp.setTiming("hf-talk", { start: 0.3 });
+      expect(attr(floatComp.serialize(), "hf-talk", "data-start")).toBe("0.3");
+      expect(attr(floatComp.serialize(), "hf-talk-audio", "data-start")).toBe("0");
+    });
+
+    it("allows the same edit once the pair is unlinked", async () => {
+      const comp = await openComposition(JCUT_HTML);
+      comp.setTiming("hf-talk", { start: 0.5 }, { linked: false });
+      const html = comp.serialize();
+      expect(attr(html, "hf-talk", "data-start")).toBe("0.5");
+      expect(attr(html, "hf-talk-audio", "data-start")).toBe("1");
+    });
+
+    it("resolves reference data-start expressions on both grabbed and partner clips", async () => {
+      const partnerRefHtml = `
+<div data-hf-id="hf-stage" data-hf-root style="width:1280px;height:720px" data-duration="12">
+  <div data-hf-id="hf-intro" data-start="0" data-duration="3"></div>
+  <video data-hf-id="hf-talk" src="talk.mp4" muted data-link="lk-1" data-start="2" data-duration="6" data-track-index="0"></video>
+  <audio data-hf-id="hf-talk-audio" src="talk.mp4" data-link="lk-1" data-start="hf-intro" data-duration="5" data-track-index="1"></audio>
+</div>`;
+      const partnerComp = await openComposition(partnerRefHtml);
+      expect(partnerComp.can({ type: "setTiming", target: "hf-talk", start: 1 }).ok).toBe(true);
+      partnerComp.setTiming("hf-talk", { start: 1 });
+      expect(attr(partnerComp.serialize(), "hf-talk", "data-start")).toBe("1");
+      expect(attr(partnerComp.serialize(), "hf-talk-audio", "data-start")).toBe("2");
+
+      const grabbedRefHtml = `
+<div data-hf-id="hf-stage" data-hf-root style="width:1280px;height:720px" data-duration="12">
+  <div data-hf-id="hf-intro" data-start="0" data-duration="3"></div>
+  <video data-hf-id="hf-talk" src="talk.mp4" muted data-link="lk-1" data-start="hf-intro" data-duration="6" data-track-index="0"></video>
+  <audio data-hf-id="hf-talk-audio" src="talk.mp4" data-link="lk-1" data-start="1" data-duration="8" data-track-index="1"></audio>
+</div>`;
+      const grabbedComp = await openComposition(grabbedRefHtml);
+      const before = grabbedComp.serialize();
+      expect(grabbedComp.can({ type: "setTiming", target: "hf-talk", start: 0 })).toMatchObject({
+        ok: false,
+        code: "E_LINKED_PARTNER_CROSSED",
+      });
+      expect(() => grabbedComp.setTiming("hf-talk", { start: 0 })).toThrow(
+        /linked audio would start before 0/i,
+      );
+      expect(grabbedComp.serialize()).toBe(before);
+    });
+
+    it.each([
+      ["the partner", "3", "intro"],
+      ["the dragged clip", "intro", "3"],
+    ])("moves each clip's animation with it when %s starts at another's end", async (_, v, a) => {
+      const comp = await openComposition(`<div data-hf-id="root" data-composition-id="main">
+        <div data-hf-id="intro" data-start="0" data-duration="3"></div>
+        <video data-hf-id="v" id="v" data-link="av" data-start="${v}" data-duration="4"></video>
+        <audio data-hf-id="a" id="a" data-link="av" data-start="${a}" data-duration="4"></audio>
+        <script>const tl = gsap.timeline({ paused: true });
+tl.from("#v", { opacity: 0, duration: 1 }, 3);
+tl.from("#a", { x: 1, duration: 1 }, 3);
+window.__timelines = { main: tl };</script></div>`);
+      const script = comp.serialize();
+      comp.setTiming("v", { start: 5 });
+      const moved = comp.serialize();
+      expect(moved).toContain(`tl.from("#v", { opacity: 0, duration: 1 }, 5)`);
+      expect(moved).toContain(`tl.from("#a", { x: 1, duration: 1 }, 5)`);
+      comp.undo();
+      expect(comp.serialize()).toBe(script);
+    });
+
+    it.each(['id="intro" data-hf-id="hf-a"', 'data-composition-id="intro" data-hf-id="hf-a"'])(
+      "starts after the clip the player picks, %s, not one whose hf-id is the same",
+      async (target) => {
+        const comp = await openComposition(`
+<div data-hf-id="hf-stage" data-hf-root style="width:1280px;height:720px" data-duration="12">
+  <div data-hf-id="intro" data-start="0" data-duration="1"></div>
+  <div ${target} data-start="0" data-duration="3"></div>
+  <video data-hf-id="hf-talk" src="talk.mp4" muted data-link="lk-1" data-start="intro" data-duration="6" data-track-index="0"></video>
+  <audio data-hf-id="hf-talk-audio" src="talk.mp4" data-link="lk-1" data-start="1" data-duration="8" data-track-index="1"></audio>
+</div>`);
+        expect(comp.getElementTimings()["hf-talk"]?.enterAt).toBe(3);
+        expect(comp.can({ type: "setTiming", target: "hf-talk", start: 0 })).toMatchObject({
+          ok: false,
+          code: "E_LINKED_PARTNER_CROSSED",
+        });
+      },
+    );
+
+    it("resolves duplicate HTML id references inside the clip's own composition scope", async () => {
+      const scopedDoc = (childDur: number, parentDur: number) => `
+<div data-hf-id="hf-stage" data-hf-root style="width:1280px;height:720px" data-duration="12">
+  <div data-hf-id="hf-child" data-composition-id="child" data-start="0" data-duration="6">
+    <div id="intro" data-hf-id="hf-child-intro" data-start="0" data-duration="${childDur}"></div>
+  </div>
+  <div id="intro" data-hf-id="hf-parent-intro" data-start="0" data-duration="${parentDur}"></div>
+  <video data-hf-id="hf-talk" src="talk.mp4" muted data-link="lk-1" data-start="intro" data-duration="6" data-track-index="0"></video>
+  <audio data-hf-id="hf-talk-audio" src="talk.mp4" data-link="lk-1" data-start="1" data-duration="8" data-track-index="1"></audio>
+</div>`;
+
+      // Child intro=1s comes first, parent intro=3s comes second: video starts at 3s, audio at 1s.
+      const refuseComp = await openComposition(scopedDoc(1, 3));
+      const before = refuseComp.serialize();
+      expect(refuseComp.can({ type: "setTiming", target: "hf-talk", start: 0 })).toMatchObject({
+        ok: false,
+        code: "E_LINKED_PARTNER_CROSSED",
+      });
+      expect(() => refuseComp.setTiming("hf-talk", { start: 0 })).toThrow(
+        /linked audio would start before 0/i,
+      );
+      expect(refuseComp.serialize()).toBe(before);
+
+      // Reversed (child intro=3s, parent intro=1s): video starts at 1s, audio at 1s -> move to 0 succeeds.
+      const allowComp = await openComposition(scopedDoc(3, 1));
+      expect(allowComp.can({ type: "setTiming", target: "hf-talk", start: 0 }).ok).toBe(true);
+      allowComp.setTiming("hf-talk", { start: 0 });
+      expect(attr(allowComp.serialize(), "hf-talk", "data-start")).toBe("0");
+      expect(attr(allowComp.serialize(), "hf-talk-audio", "data-start")).toBe("0");
+    });
+  });
+
   describe.each([
     { host: 'data-composition-id="child" data-composition-file="child.html"', cv: "hf-host/hf-cv" },
     { host: 'data-composition-id="child"', cv: "hf-cv" },

@@ -451,6 +451,14 @@ describe("parseHtml", () => {
     }
   });
 
+  it("distinguishes an explicit zero in-point from an omitted one", () => {
+    const { elements } = parseHtml(`
+      <audio data-start="0" data-playback-start="0" data-media-start="8"></audio>
+      <audio data-start="1"></audio>
+    `);
+    expect(elements).toMatchObject([{ mediaStartTime: 0 }, { mediaStartTime: undefined }]);
+  });
+
   it("extracts data-keyframes attribute", () => {
     const keyframes = JSON.stringify([
       { id: "kf1", time: 0, properties: { opacity: 0 } },
@@ -638,7 +646,15 @@ describe("removeElementFromHtml", () => {
       'tl.to("#box", { x: 10 }).addLabel("hold", 1).to("#keep", { x: 20 });',
       'tl.addLabel("hold", 1).to("#keep", { x: 20 });',
     ],
-  ])("preserves surviving chain operations when deleting tweens: %s", (chain, expected) => {
+    [
+      'for (const x of [1, 2]) tl.to("#box", { x }, x);\nconst end = 3;',
+      "for (const x of [1, 2]) ;\nconst end = 3;",
+    ],
+    [
+      'if (true) tl.to("#box", { x: 1, onStart() { gsap.set("#box", { y: 1 }); } });\nconst end = 3;',
+      "if (true) ;\nconst end = 3;",
+    ],
+  ])("preserves the rest of the script when deleting tweens: %s", (chain, expected) => {
     const preamble = "const tl = gsap.timeline();";
     const html = `<html><body><div id="box"></div><div id="keep"></div><script>${preamble}${chain}</script></body></html>`;
     const updated = removeElementFromHtml(html, "box");

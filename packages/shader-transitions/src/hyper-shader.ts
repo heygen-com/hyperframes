@@ -177,7 +177,9 @@ const TEXTURE_PRELOAD_LOOKAHEAD_SECONDS = 1.25;
 const MAX_SNAPSHOT_CACHE_ENTRIES = 1200;
 
 function parseHex(hex: string): [number, number, number] {
-  const h = hex.replace("#", "");
+  const digits = hex.replace("#", "");
+  const isShorthand = digits.length === 3 || digits.length === 4;
+  const h = isShorthand ? digits.replace(/./g, "$&$&") : digits;
   if (h.length < 6) return [0.5, 0.5, 0.5];
   const r = parseInt(h.slice(0, 2), 16) / 255;
   const g = parseInt(h.slice(2, 4), 16) / 255;
@@ -851,20 +853,7 @@ export function init(config: HyperShaderConfig): GsapTimeline {
     }
   }
 
-  type HfWindowWrite = { __hf?: { transitions?: HfTransitionMeta[] } };
-  if (typeof window !== "undefined") {
-    const hfWin = window as unknown as HfWindowWrite;
-    if (hfWin.__hf) {
-      hfWin.__hf.transitions = transitions.map((t: TransitionConfig, i: number) => ({
-        time: t.time,
-        duration: t.duration ?? DEFAULT_DURATION,
-        shader: t.shader,
-        ease: t.ease ?? DEFAULT_EASE,
-        fromScene: scenes[i] ?? "",
-        toScene: scenes[i + 1] ?? "",
-      }));
-    }
-  }
+  addToPageTransitions(scenes, transitions);
 
   const accentColors: AccentColors = config.accentColor
     ? deriveAccentColors(config.accentColor)
@@ -2262,6 +2251,28 @@ export function init(config: HyperShaderConfig): GsapTimeline {
   return tl;
 }
 
+function addToPageTransitions(scenes: string[], transitions: TransitionConfig[]): void {
+  const hf = (globalThis as { __hf?: { transitions?: HfTransitionMeta[] } }).__hf;
+  if (!hf) return;
+  const own = transitions.map((t, i) => ({
+    time: t.time,
+    duration: t.duration ?? DEFAULT_DURATION,
+    shader: t.shader,
+    ease: t.ease ?? DEFAULT_EASE,
+    fromScene: scenes[i] ?? "",
+    toScene: scenes[i + 1] ?? "",
+  }));
+  const listedAgain = (t: HfTransitionMeta) =>
+    own.some((o) => o.fromScene === t.fromScene && o.toScene === t.toScene);
+  hf.transitions = [...(hf.transitions ?? []).filter((t) => !listedAgain(t)), ...own];
+}
+
+function filmSize(): { width: number; height: number } {
+  const film = document.querySelector("[data-composition-id]");
+  const size = (attribute: string) => Number(film?.getAttribute(attribute));
+  return { width: size("data-width") || 1920, height: size("data-height") || 1080 };
+}
+
 function registerTimeline(
   compId: string,
   tl: GsapTimeline,
@@ -2363,10 +2374,6 @@ function initEngineMode(
     const accentColors: AccentColors = config.accentColor
       ? deriveAccentColors(config.accentColor)
       : DEFAULT_ACCENT_COLORS;
-    const rawW = Number(root?.getAttribute("data-width"));
-    const rawH = Number(root?.getAttribute("data-height"));
-    const compWidth = Number.isFinite(rawW) && rawW > 0 ? rawW : 1920;
-    const compHeight = Number.isFinite(rawH) && rawH > 0 ? rawH : 1080;
     // Pass the full transitions array so transition[i] still pairs with
     // scenes[i]/scenes[i+1]. The compositor itself skips entries with
     // `shader === undefined` while preserving the index↔scene mapping.
@@ -2378,9 +2385,9 @@ function initEngineMode(
       transitions,
       bgColor,
       accentColors,
-      width: compWidth,
-      height: compHeight,
+      ...filmSize(),
       defaultDuration: DEFAULT_DURATION,
+      ownTime: () => tl.time(),
     });
   }
 

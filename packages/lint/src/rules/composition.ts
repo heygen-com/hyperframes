@@ -16,6 +16,7 @@ import {
   stripJsCode,
   blankInlinedLibraries,
   truncateSnippet,
+  TIMELINE_REGISTRY_OBJECT_LITERAL_PATTERN,
   WINDOW_TIMELINE_ASSIGN_PATTERN,
 } from "../utils";
 import {
@@ -1049,7 +1050,7 @@ export const compositionRules: Array<(ctx: LintContext) => HyperframeLintFinding
     return [
       {
         code: "timeline_track_too_dense",
-        severity: "warning",
+        severity: "info",
         message: `This HTML file has ${count} timed elements. Smaller sub-compositions keep timelines easier to read, iterate on, and diff.`,
         fixHint: `${splitTarget} and mount them from the parent with data-composition-src so the timeline stays easier to inspect, revise, and validate.`,
       },
@@ -1241,7 +1242,7 @@ export const compositionRules: Array<(ctx: LintContext) => HyperframeLintFinding
   ({ rawSource, options }) => {
     const findings: HyperframeLintFinding[] = [];
     if (options.isSubComposition) return findings;
-    const trimmed = rawSource.trimStart().toLowerCase();
+    const trimmed = stripHtmlComments(rawSource).trimStart().toLowerCase();
     if (trimmed.startsWith("<template")) {
       findings.push({
         code: "standalone_composition_wrapped_in_template",
@@ -1261,7 +1262,7 @@ export const compositionRules: Array<(ctx: LintContext) => HyperframeLintFinding
   ({ rawSource, rootTag, options }) => {
     const findings: HyperframeLintFinding[] = [];
     if (options.isSubComposition) return findings;
-    const trimmed = rawSource.trimStart().toLowerCase();
+    const trimmed = stripHtmlComments(rawSource).trimStart().toLowerCase();
     // Compositions inside <template> are caught by standalone_composition_wrapped_in_template
     if (trimmed.startsWith("<template")) return findings;
     const hasDoctype = trimmed.startsWith("<!doctype") || trimmed.startsWith("<html");
@@ -1674,8 +1675,9 @@ export const compositionRules: Array<(ctx: LintContext) => HyperframeLintFinding
     // fails at render with zero duration despite lint passing.
     const allScriptTexts = scripts.map((s) => stripJsComments(s.content));
     const hasGsapTimeline = allScriptTexts.some((t) => /gsap\.timeline\s*\(/.test(t));
-    const hasRegisteredTimeline = allScriptTexts.some((t) =>
-      WINDOW_TIMELINE_ASSIGN_PATTERN.test(t),
+    const hasRegisteredTimeline = allScriptTexts.some(
+      (t) =>
+        WINDOW_TIMELINE_ASSIGN_PATTERN.test(t) || TIMELINE_REGISTRY_OBJECT_LITERAL_PATTERN.test(t),
     );
     // A GSAP timeline drives duration via window.__timelines regardless of
     // data-duration — nothing to flag once one is registered.

@@ -1,4 +1,7 @@
 import { runCommand } from "citty";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { fileURLToPath } from "node:url";
 import { once } from "node:events";
 import {
   closeSync,
@@ -11,6 +14,7 @@ import {
   openSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -28,14 +32,20 @@ let base: string;
 let dir: string;
 let outside: string;
 let server: Server;
+let calls: string[];
+let onVideo: (() => void) | undefined;
 
 // A cloud API that takes the upload, finishes the render at once and serves the video bytes.
 async function startCloud(): Promise<void> {
   let baseUrl = "";
+  calls = [];
+  onVideo = undefined;
   server = createServer((request, response) => {
     request.resume();
     request.on("end", () => {
       const path = request.url ?? "";
+      calls.push(path);
+      if (path === "/video") onVideo?.();
       response.setHeader("content-type", "application/json");
       if (path === "/v3/assets/direct-uploads") {
         const data = { asset_id: "asst", upload_url: `${baseUrl}/upload`, upload_headers: {} };
@@ -92,6 +102,228 @@ afterEach(async () => {
   consumeCommandResult();
   rmSync(base, { recursive: true, force: true });
 });
+
+it.each(["index.html", "clip.mp4"])("keeps %s and refuses before upload", async (file) => {
+  const page = join(dir, "index.html");
+  writeFileSync(
+    page,
+    readFileSync(page, "utf8").replace("</body>", '<video src="clip.mp4"></video></body>'),
+  );
+  writeFileSync(join(dir, "clip.mp4"), "source bytes");
+  const output = join(dir, file);
+  const before = readFileSync(output);
+  const result = await runCommand(render, {
+    rawArgs: [dir, "--poll-interval", "1", "--output", output],
+  }).catch((error: unknown) => error);
+  expect(readFileSync(output)).toEqual(before);
+  expect(calls).toEqual([]);
+  expect(result).toBeInstanceOf(Error);
+});
+
+it.each(["before upload", "during download", "decomposed name"])(
+  "keeps a video loaded by a script %s",
+  async (when) => {
+    const page = join(dir, "index.html");
+    const name = when === "decomposed name" ? "cafe\u0301.mp4" : "clip.mp4";
+    const output = join(dir, name);
+    const script = `<video id="v"></video><script>document.getElementById("v").src="${name}"</script>`;
+    const edit = () => {
+      writeFileSync(page, readFileSync(page, "utf8").replace("</body>", script + "</body>"));
+      writeFileSync(output, "source");
+    };
+    if (when === "during download") onVideo = edit;
+    else edit();
+    const result = await runCommand(render, {
+      rawArgs: [dir, "--poll-interval", "1", "--output", output],
+    }).catch((error: unknown) => error);
+    expect(readFileSync(output, "utf8")).toBe("source");
+    if (when === "during download") expect(calls).toContain("/video");
+    else expect(calls).toEqual([]);
+    expect(result).toBeInstanceOf(Error);
+  },
+);
+
+it("keeps a clip moved into the download path and returns the finished render id", async () => {
+  const page = join(dir, "index.html");
+  const clip = join(dir, "clip.mp4");
+  const output = join(dir, "out.mp4");
+  writeFileSync(
+    page,
+    readFileSync(page, "utf8").replace("</body>", '<video src="clip.mp4"></video></body>'),
+  );
+  writeFileSync(clip, "original");
+  onVideo = () => renameSync(clip, output);
+  const result = await runCommand(render, {
+    rawArgs: [dir, "--json", "--poll-interval", "1", "--output", output],
+  }).catch((error: unknown) => error);
+  expect(calls).toContain("/video");
+  expect(readFileSync(output, "utf8")).toBe("original");
+  expect(result).toMatchObject({ details: { render_id: RENDER_ID } });
+});
+
+it("resolves the variables path like the reader when replacing an unrelated film", async () => {
+  writeFileSync(join(dir, "values.json"), "{}");
+  const output = join(dir, "out.mp4");
+  writeFileSync(output, "previous");
+  await runCommand(render, {
+    rawArgs: [
+      dir,
+      "--poll-interval",
+      "1",
+      "--variables-file",
+      "missing/../values.json",
+      "--output",
+      output,
+    ],
+  });
+  expect(readFileSync(output, "utf8")).toBe("rendered-video");
+});
+
+it("keeps a newly referenced clip when the download is about to replace it", async () => {
+  const page = join(dir, "index.html");
+  const output = join(dir, "clip.mp4");
+  onVideo = () => {
+    writeFileSync(output, "new source");
+    writeFileSync(
+      page,
+      readFileSync(page, "utf8").replace("</body>", '<video src="clip.mp4"></video></body>'),
+    );
+  };
+  const result = await runCommand(render, {
+    rawArgs: [dir, "--poll-interval", "1", "--output", output],
+  }).catch((error: unknown) => error);
+  expect(calls).toContain("/video");
+  expect(readFileSync(output, "utf8")).toBe("new source");
+  expect(result).toBeInstanceOf(Error);
+});
+
+it("keeps a picture used only by the selected composition", async () => {
+  const page = readFileSync(join(dir, "index.html"), "utf8");
+  writeFileSync(
+    join(dir, "alternate.html"),
+    page.replace("</body>", '<img src="logo.png"></body>'),
+  );
+  const output = join(dir, "logo.png");
+  writeFileSync(output, "original");
+  const result = await runCommand(render, {
+    rawArgs: [dir, "--composition", "alternate.html", "--poll-interval", "1", "--output", output],
+  }).catch((error: unknown) => error);
+  expect(readFileSync(output, "utf8")).toBe("original");
+  expect(calls).toEqual([]);
+  expect(result).toBeInstanceOf(Error);
+});
+
+it("keeps the default download path when the page uses it as an input", async () => {
+  const name = `renders/${RENDER_ID}.mp4`;
+  const page = join(dir, "index.html");
+  writeFileSync(
+    page,
+    readFileSync(page, "utf8").replace("</body>", `<video src="${name}"></video></body>`),
+  );
+  writeFileSync(join(dir, name), "original");
+  const result = await runCommand(render, { rawArgs: [dir, "--poll-interval", "1"] }).catch(
+    (error: unknown) => error,
+  );
+  expect(readFileSync(join(dir, name), "utf8")).toBe("original");
+  expect(calls.length).toBeGreaterThan(0);
+  expect(calls).not.toContain("/video");
+  expect(result).toBeInstanceOf(Error);
+});
+
+it("does not reserve a download destination with --no-wait", async () => {
+  const page = join(dir, "index.html");
+  const before = readFileSync(page);
+  await runCommand(render, { rawArgs: [dir, "--no-wait", "--output", page] });
+  expect(readFileSync(page)).toEqual(before);
+  expect(calls.length).toBeGreaterThan(0);
+  expect(calls).not.toContain("/video");
+});
+
+it.each(["hyperframes.json", ".hyperframesignore"])("protects the project's %s", async (file) => {
+  const output = join(dir, file);
+  const content = file.endsWith(".json") ? "{}" : "*.mov";
+  writeFileSync(output, content);
+  const result = await runCommand(render, {
+    rawArgs: [dir, "--poll-interval", "1", "--output", output],
+  }).catch((error: unknown) => error);
+  expect(readFileSync(output, "utf8")).toBe(content);
+  expect(calls).toEqual([]);
+  expect(result).toBeInstanceOf(Error);
+});
+
+it.each(["default", "submitted", "edited"])("protects the %s media variable", async (kind) => {
+  const page = join(dir, "index.html");
+  const source = readFileSync(page, "utf8")
+    .replace(
+      'data-composition-id="main"',
+      `data-composition-id="main" data-composition-variables='[{"id":"clip","type":"string","default":"default.mp4"}]'`,
+    )
+    .replace("</body>", '<video data-var-src="clip" src="other.mp4"></video></body>');
+  writeFileSync(page, source);
+  const values = join(dir, "values.json");
+  writeFileSync(values, JSON.stringify({ clip: "submitted.mp4" }));
+  for (const name of ["other", "submitted", "default", "edited"])
+    writeFileSync(join(dir, name + ".mp4"), name);
+  const output = join(dir, kind + ".mp4");
+  onVideo = () => writeFileSync(values, JSON.stringify({ clip: "edited.mp4" }));
+  const result = await runCommand(render, {
+    rawArgs: [dir, "--poll-interval", "1", "--variables-file", values, "--output", output],
+  }).catch((error: unknown) => error);
+  expect(readFileSync(output, "utf8")).toBe(kind);
+  if (kind === "edited") expect(calls).toContain("/video");
+  else expect(calls).toEqual([]);
+  expect(result).toBeInstanceOf(Error);
+});
+
+it.skipIf(process.platform !== "linux")(
+  "reads a variables pipe only once",
+  async () => {
+    const cli = fileURLToPath(new URL("../../cli.ts", import.meta.url));
+    const output = join(dir, "result.mp4");
+    const variables = join(outside, "variables.json");
+    const run = promisify(execFile);
+    await run("mkfifo", [variables]);
+    const writer = run("tee", [variables], { timeout: 15000 });
+    writer.child.stdin!.end("{}");
+    const command = run(
+      "bun",
+      [
+        "run",
+        cli,
+        "cloud",
+        "render",
+        dir,
+        "--variables-file",
+        variables,
+        "--output",
+        output,
+        "--poll-interval",
+        "1",
+      ],
+      {
+        env: {
+          ...process.env,
+          CI: "1",
+          HOME: outside,
+          HYPERFRAMES_NO_UPDATE_CHECK: "1",
+          HYPERFRAMES_NO_TELEMETRY: "1",
+        },
+        timeout: 15000,
+      },
+    );
+    const jobs = [writer, command];
+    try {
+      await Promise.all(jobs);
+    } catch (error) {
+      // Either side can be blocked opening the pipe when its peer fails.
+      for (const job of jobs) job.child.kill();
+      await Promise.allSettled(jobs);
+      throw error;
+    }
+    expect(readFileSync(output, "utf8")).toBe("rendered-video");
+  },
+  20000,
+);
 
 const OUTPUTS = [
   ["an -o name", "out.mp4", ["--output", "out.mp4"]],

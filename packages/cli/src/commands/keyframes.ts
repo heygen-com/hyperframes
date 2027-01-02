@@ -1,6 +1,6 @@
 import { terminalText, terminalTextDeep } from "@hyperframes/core";
 import { defineCommand } from "../utils/defineCommand.js";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isWithinProjectRoot, readProjectFile } from "@hyperframes/parsers/asset-resolution";
 import { templateContent } from "@hyperframes/parsers/sub-composition-validity";
@@ -946,8 +946,12 @@ async function captureOnionShot(
       entryFile: scope.entryFile,
     });
   }
-  ensureShotOutputDir(outPath, scope.singleFile);
-  const stage = await singleFileStage(scope.singleFile, scope.projectDir!);
+  const projectDir = scope.projectDir!;
+  const stage = await singleFileStage(scope.singleFile, projectDir);
+  const index = join(projectDir, "index.html");
+  const checks = stage.entries.map((entry) => ensureShotOutputDir(outPath, entry, stage.root));
+  if (!stage.entries.includes(index) && existsSync(index))
+    checks.push(ensureShotOutputDir(outPath, index, projectDir));
   const stagedDir = mkdtempSync(join(tmpdir(), "hf-keyframes-shot-"));
   try {
     const notice = leftOutNotice(
@@ -958,6 +962,7 @@ async function captureOnionShot(
     return await captureMotionPathShot(stagedDir, requests, outPath, {
       ...options,
       entryFile: stage.entryFile,
+      checkOriginalInputs: () => checks.forEach((check) => check()),
     });
   } finally {
     rmSync(stagedDir, { recursive: true, force: true });
@@ -988,6 +993,7 @@ export function resolveScope(args: { target?: string; selector?: string }): Shot
   const entry = raw?.endsWith(".html") ? readProjectFile(raw) : undefined;
   if (raw && entry?.kind === "file") {
     const entryPath = resolve(raw);
+    if (basename(entryPath) === "index.html") resolveProject(dirname(entryPath));
     comps = [surfaceComposition(entry.text, basename(entryPath), entryPath)];
     projectName = basename(entryPath);
     projectDir = projectRootForFile(entryPath);

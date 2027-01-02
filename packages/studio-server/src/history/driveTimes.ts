@@ -1,17 +1,17 @@
 import type { Stats } from "node:fs";
 import { dirname, join } from "node:path";
 import { mkdir, open, rm, stat, type FileHandle } from "node:fs/promises";
-import { pinProjectRecord } from "../helpers/safePath.js";
-import { fileTimeOf, statOf } from "./trackedFiles.js";
+import { pinProjectRecordOff } from "../helpers/projectDisk.js";
+import { RACY_MS, statOf } from "./trackedFiles.js";
 
 const CLOCK_PATH = ".hyperframes/history-clock";
 const PROBE_PATH = ".hyperframes/history-clock-probe";
 const MARGIN_MS = 20;
 
 /** The record file's own path in the project, none where a link stands in the way of it or of its folder. */
-function recordPath(projectDir: string, relativePath: string): string | null {
+async function recordPath(projectDir: string, relativePath: string): Promise<string | null> {
   const own = join(projectDir, relativePath);
-  return pinProjectRecord(projectDir, relativePath) === own ? own : null;
+  return (await pinProjectRecordOff(projectDir, relativePath)) === own ? own : null;
 }
 
 /** A new file at `path`: what stands there, a link included, is removed and never followed, and a folder there fails the call. */
@@ -62,13 +62,19 @@ async function datesWritesPromptly(probe: string): Promise<boolean> {
   }
 }
 
+export interface ProvenStat {
+  stat: string;
+  settled: boolean;
+}
+
 export class DriveTimes {
   private promptly: Promise<boolean> | undefined;
+  private stamping: Promise<unknown> = Promise.resolve();
 
   constructor(private readonly projectDir: string) {}
 
-  private async datesPromptly(): Promise<boolean> {
-    const probe = recordPath(this.projectDir, PROBE_PATH);
+  async datesPromptly(): Promise<boolean> {
+    const probe = await recordPath(this.projectDir, PROBE_PATH);
     if (!probe) return false;
     this.promptly ??= datesWritesPromptly(probe).catch(() => {
       this.promptly = undefined;
@@ -78,18 +84,21 @@ export class DriveTimes {
   }
 
   /** The file's stat once the drive's own clock is MARGIN_MS past its last change, so any later write must move it; none where datesWritesPromptly fails (FAT on its write and put-back checks, macOS exFAT on the put-back check), which keep the 2 s rule; network mounts are untested. */
-  async provenStat(absPath: string): Promise<string | undefined> {
-    const clock = recordPath(this.projectDir, CLOCK_PATH);
+  async provenStat(absPath: string): Promise<ProvenStat | undefined> {
+    const clock = await recordPath(this.projectDir, CLOCK_PATH);
     if (!clock || !(await this.datesPromptly())) return undefined;
     let short = 0;
     for (let look = 0; look < 2; look += 1) {
       if (look)
         await new Promise((wait) => setTimeout(wait, Math.min(short, MARGIN_MS) + MARGIN_MS / 2));
-      const stamped = await stampThenStat(clock, absPath);
+      const stamp = this.stamping.then(() => stampThenStat(clock, absPath));
+      this.stamping = stamp;
+      const stamped = await stamp;
       if (!stamped || stamped[0].dev !== stamped[1].dev) return undefined;
       const [drive, file] = stamped;
-      short = MARGIN_MS - (fileTimeOf(drive) - fileTimeOf(file));
-      if (short <= 0) return statOf(file);
+      const sinceChangeTime = drive.ctimeMs - file.ctimeMs;
+      short = MARGIN_MS - sinceChangeTime;
+      if (short <= 0) return { stat: statOf(file), settled: sinceChangeTime >= RACY_MS };
     }
     return undefined;
   }

@@ -11,6 +11,7 @@ import {
   previewProof,
   previewToken,
   STUDIO_KEY_HEADER,
+  STUDIO_TICKET_PATH,
 } from "@hyperframes/core/preview-proof";
 import type { HttpBindings } from "@hono/node-server";
 import { Hono, type Context } from "hono";
@@ -21,11 +22,9 @@ import {
   existsSync,
   readFileSync,
   rmSync,
-  statSync,
   writeFileSync,
   unlinkSync,
 } from "node:fs";
-import { replaceFileAtomically } from "@hyperframes/core/atomic-file";
 import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { resolve, join, basename, relative, sep } from "node:path";
@@ -52,7 +51,7 @@ import {
 import { emitStudioRenderComplete, emitStudioRenderError } from "./studioRenderTelemetry.js";
 import { startRenderCpuSampler } from "../telemetry/renderCpu.js";
 import { mountDesktopRoutes } from "./desktopRoutes.js";
-import { newStudioSessionKey, requireStudioKey } from "./studioKeyGate.js";
+import { createLaunchTickets, newStudioSessionKey, requireStudioKey } from "./studioKeyGate.js";
 import { followReceivedRecords } from "./followReceivedRecords.js";
 import {
   hostHeaderAllowed,
@@ -90,6 +89,7 @@ import {
   PREVIEW_BUNDLE_OPTIONS,
   createPreviewDocumentStore,
   thumbnailDeviceScaleFactor,
+  thumbnailFailureWithoutValues,
   thumbnailLoadLimitMs,
   grantCaptureLoads,
   type ResolvedProject,
@@ -480,12 +480,7 @@ export async function loadPreviewServerBuildSignature(): Promise<string> {
   ]);
 }
 
-// Rewrite the viewport meta + inline width/height in every written .html to the
-// host composition's dimensions, so an installed fragment matches the host
-// canvas. Applies to ALL written files — including any .html a dependency ships,
-// not just the requested block's — which is intentional. No-op when the host
-// index.html is absent or carries no dimensions.
-function rewriteWrittenToHostViewport(projectDir: string, written: string[]): void {
+function hostViewportTransform(projectDir: string): ((html: string) => string) | undefined {
   const indexPath = join(projectDir, "index.html");
   if (!existsSync(indexPath)) return;
   const indexHtml = readFileSync(indexPath, "utf-8");
@@ -493,9 +488,7 @@ function rewriteWrittenToHostViewport(projectDir: string, written: string[]): vo
   const hostH = indexHtml.match(/data-height="(\d+)"/)?.[1];
   if (!hostW || !hostH) return;
 
-  for (const absPath of written) {
-    if (!absPath.endsWith(".html")) continue;
-    let content = readFileSync(absPath, "utf-8");
+  return (content) => {
     content = content.replace(
       /(<meta\s+name="viewport"\s+content="width=)\d+(,\s*height=)\d+/i,
       `$1${hostW}$2${hostH}`,
@@ -509,8 +502,8 @@ function rewriteWrittenToHostViewport(projectDir: string, written: string[]): vo
         return match;
       },
     );
-    replaceFileAtomically(absPath, content, statSync(absPath).mode);
-  }
+    return content;
+  };
 }
 
 function previewDocumentStore(projectDir: string): PreviewApiAdapter["previewDocuments"] {
@@ -729,15 +722,17 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
       const startTime = Date.now();
       const cpu = startRenderCpuSampler(opts.telemetryOptOut !== true);
       const run = (async () => {
+        const existingOutput = existsSync(opts.outputPath);
         let renderJob: RenderJob | undefined;
         const removeCancelledOutput = () => {
           // User-initiated cancel: not a failure. Remove any output so the
           // cancelled job doesn't resurrect in the render history.
           state.status = "cancelled";
+          if (existingOutput && state.outputPath === opts.outputPath) return;
           for (const suffix of ["", ".meta.json"]) {
             const fp = suffix
-              ? opts.outputPath.replace(/\.(mp4|webm|mov|gif)$/, suffix)
-              : opts.outputPath;
+              ? state.outputPath.replace(/\.(mp4|webm|mov|gif)$/, suffix)
+              : state.outputPath;
             try {
               if (existsSync(fp)) unlinkSync(fp);
             } catch {
@@ -798,6 +793,7 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
               onProgress,
               abortController.signal,
             );
+            state.outputPath = job.outputPath ?? opts.outputPath;
           } finally {
             releaseSlot();
           }
@@ -810,7 +806,7 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
           if (job.audioLoweredDb !== undefined) state.audioLoweredDb = job.audioLoweredDb;
           state.status = "complete";
           state.progress = 100;
-          const metaPath = opts.outputPath.replace(/\.(mp4|webm|mov|gif)$/, ".meta.json");
+          const metaPath = state.outputPath.replace(/\.(mp4|webm|mov|gif)$/, ".meta.json");
           writeFileSync(
             metaPath,
             JSON.stringify({
@@ -835,16 +831,9 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
           state.error = err instanceof Error ? err.message : String(err);
           // fallow-ignore-next-line code-duplication
           refreshTelemetryPosture();
-          emitStudioRenderError(
-            opts,
-            Date.now() - startTime,
-            state.stage,
-            err,
-            renderJob,
-            cpu.stop(),
-          );
+          emitStudioRenderError(opts, Date.now() - startTime, err, renderJob, cpu.stop());
           try {
-            const metaPath = opts.outputPath.replace(/\.(mp4|webm|mov|gif)$/, ".meta.json");
+            const metaPath = state.outputPath.replace(/\.(mp4|webm|mov|gif)$/, ".meta.json");
             writeFileSync(metaPath, JSON.stringify({ status: "failed" }));
           } catch {
             /* ignore */
@@ -954,7 +943,7 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
         if (!opts.signal.aborted) {
           console.warn(
             "[Studio] Thumbnail generation failed:",
-            terminalText(err instanceof Error ? err.message : String(err)),
+            terminalText(thumbnailFailureWithoutValues(err, opts.previewUrl)),
           );
         }
         return null;
@@ -977,21 +966,18 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
 
     async installRegistryBlock(opts) {
       const { addToProject, primaryInstalledTarget } = await import("../commands/add.js");
-      const { recordRewrittenInstall } = await import("../registry/installer.js");
       const { registryTargetPath } = await import("../registry/publication.js");
       const { result, item } = await addToProject({
         name: opts.blockName,
         projectDir: opts.project.dir,
         skipClipboard: true,
         source: "studio",
+        transformHtml: hostViewportTransform(opts.project.dir),
       });
       for (const warning of result.warnings) {
         process.stderr.write(`hyperframes:registry ${terminalText(warning)}\n`);
       }
       const written = result.written;
-
-      rewriteWrittenToHostViewport(opts.project.dir, written);
-      recordRewrittenInstall(opts.project.dir, written);
 
       // The item's own file first, as add recorded it, since Studio mounts the first .html it gets.
       const root = realpath(opts.project.dir);
@@ -1037,7 +1023,14 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
   const studioKeys = options.studioKey
     ? { user: options.studioKey, session: newStudioSessionKey() }
     : null;
-  if (studioKeys) app.use(requireStudioKey(studioKeys));
+  if (studioKeys) {
+    const tickets = createLaunchTickets();
+    app.use(requireStudioKey(studioKeys, tickets));
+    app.post(STUDIO_TICKET_PATH, (c) => {
+      c.header("Cache-Control", "no-store");
+      return c.json({ ticket: tickets.issue() });
+    });
+  }
 
   // Config probe endpoint — used by port detection to identify existing
   // HyperFrames instances and reuse them instead of spawning duplicates.

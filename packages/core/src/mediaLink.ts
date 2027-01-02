@@ -1,4 +1,11 @@
-import { readMediaOffsetSeconds } from "@hyperframes/parsers/media-duration";
+import {
+  readAuthoredDurationSeconds,
+  readMediaOffsetSeconds,
+} from "@hyperframes/parsers/media-duration";
+import { resolveReferencedStart } from "@hyperframes/parsers/reference-resolver";
+import { isConstantLane } from "./audioAutomation.js";
+import { readElementRateSpec } from "./runtime/playbackRate.js";
+import { rateAt, type RateSpec } from "./speedRamp.js";
 
 /**
  * Linked clips: members sharing a `data-link` id are edited as one (a detached
@@ -127,6 +134,23 @@ export const SYNC_ORIGIN_ATTR = "data-sync-origin";
 
 export type SyncTiming = Pick<LinkTiming, "start" | "mediaStart" | "playbackRate">;
 
+/** A single slip or move works only when the played span has one speed. */
+export function resolveSyncTiming(
+  { start, mediaStart, duration }: Omit<LinkTiming, "playbackRate">,
+  rate: RateSpec,
+): SyncTiming | null {
+  if (typeof rate !== "number" && !isConstantLane(rate, duration > 0 ? duration : Infinity)) {
+    return null;
+  }
+  return { start, mediaStart, playbackRate: rateAt(rate, 0) };
+}
+
+export function readSyncTiming(el: PairableElement): SyncTiming | null {
+  const timing = readTimingWithResolvedStart(el);
+  const duration = readAuthoredDurationSeconds((name) => el.getAttribute(name), timing.start);
+  return resolveSyncTiming({ ...timing, duration: duration ?? 0 }, readElementRateSpec(el));
+}
+
 const rateOf = (timing: SyncTiming) => (timing.playbackRate > 0 ? timing.playbackRate : 1);
 
 /** Where source time zero lands on the timeline: `start − mediaStart / rate`. */
@@ -134,13 +158,13 @@ export function sourceZeroTime(timing: SyncTiming): number {
   return timing.start - timing.mediaStart / rateOf(timing);
 }
 
-/** Frames `clip` sits from `partner`, positive when it plays late; null when their rates differ. */
+/** Frames `clip` sits from `partner`, positive when late. Requires one shared speed. */
 export function syncOffsetFrames(
-  clip: SyncTiming,
-  partner: SyncTiming,
+  clip: SyncTiming | null,
+  partner: SyncTiming | null,
   fps: number,
 ): number | null {
-  if (Math.abs(rateOf(clip) - rateOf(partner)) > 1e-6) return null;
+  if (!clip || !partner || Math.abs(rateOf(clip) - rateOf(partner)) > 1e-6) return null;
   const frames = Math.round((sourceZeroTime(clip) - sourceZeroTime(partner)) * fps);
   return Object.is(frames, -0) ? 0 : frames;
 }
@@ -174,6 +198,15 @@ interface PairableElement extends AttributeReader {
   ownerDocument: Document;
 }
 
+function readTimingWithResolvedStart(el: PairableElement): LinkTiming {
+  const timing = readLinkTiming(el);
+  if (Number.isFinite(Number(el.getAttribute("data-start")))) return timing;
+  return {
+    ...timing,
+    start: resolveReferencedStart(el.ownerDocument, el, new Map(), new Set()),
+  };
+}
+
 function sharedSeconds(a: LinkTiming, b: LinkTiming): number {
   return Math.min(a.start + a.duration, b.start + b.duration) - Math.max(a.start, b.start);
 }
@@ -193,10 +226,10 @@ export function findSyncPartner(el: PairableElement): Element | null {
   const tag = el.tagName.toLowerCase();
   if (!origin || (tag !== "video" && tag !== "audio")) return null;
   const partnerTag = tag === "video" ? "audio" : "video";
-  const own = readLinkTiming(el);
+  const own = readTimingWithResolvedStart(el);
   let best: { el: Element; shared: number; distance: number } | null = null;
   for (const candidate of sameOriginInScope(el, partnerTag, origin)) {
-    const timing = readLinkTiming(candidate);
+    const timing = readTimingWithResolvedStart(candidate);
     const shared = sharedSeconds(own, timing);
     const distance = Math.abs(timing.start - own.start);
     if (!best || shared > best.shared || (shared === best.shared && distance < best.distance)) {

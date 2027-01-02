@@ -441,6 +441,177 @@ test("a composition whose media are files in its folder still carves", () =>
     assert.match(readFileSync(join(dir, "index.html"), "utf8"), /data-fx-chain=/);
   }));
 
+test("a trimmed or sped-up voice is carved where it plays, not where its file speaks", () =>
+  inTempDir((dir) => {
+    assert.equal(tone(join(dir, "bed.wav"), 8, 1000).status, 0);
+    const silentThenSpeech = join(dir, "narration.wav");
+    const made = spawnSync(
+      "ffmpeg",
+      ["-y", "-loglevel", "error", "-f", "lavfi", "-i", "sine=frequency=1000:duration=2"].concat([
+        "-af",
+        "adelay=4000",
+        silentThenSpeech,
+      ]),
+      { encoding: "utf8" },
+    );
+    assert.equal(made.status, 0, made.stderr);
+    const carvedSpan = (attrs) => {
+      writeFileSync(
+        join(dir, "index.html"),
+        `<audio id="music-bed" src="bed.wav" data-start="0"></audio>\n` +
+          `<audio id="narration" src="narration.wav" data-start="1" ${attrs}></audio>\n`,
+      );
+      const run = runCarve(dir);
+      assert.equal(run.status, 0, run.stderr);
+      const written = readFileSync(join(dir, "index.html"), "utf8");
+      const automation = written.match(/data-automation="([^"]*)"/)[1].replaceAll("&quot;", '"');
+      // The last lane is the bed's level, which recovers slowly on purpose.
+      const deep = JSON.parse(automation)
+        .lanes.slice(0, -1)
+        .flatMap((lane) => lane.points)
+        .filter((point) => point.v < -9);
+      return [Math.min(...deep.map((p) => p.t)), Math.max(...deep.map((p) => p.t))];
+    };
+    const assertSpan = ([from, to], start, end) => {
+      assert.ok(Math.abs(from - start) < 0.3, `carve starts at ${from}, speech at ${start}`);
+      assert.ok(Math.abs(to - end) < 0.5, `carve ends at ${to}, speech at ${end}`);
+    };
+    assertSpan(carvedSpan('data-media-start="4" data-duration="2"'), 1, 3);
+    assertSpan(carvedSpan('data-media-start="4" data-duration="1"'), 1, 2);
+    assertSpan(carvedSpan('data-playback-rate="2"'), 3, 4);
+    assertSpan(carvedSpan('data-media-start="4" data-playback-rate="2"'), 1, 2);
+  }));
+
+test("a voice over a later pass of a looping bed is carved", () =>
+  inTempDir((dir) => {
+    assert.equal(tone(join(dir, "bed.wav"), 3, 220).status, 0);
+    assert.equal(tone(join(dir, "narration.wav"), 1, 1000).status, 0);
+    for (const length of ['data-duration="10"', ""]) {
+      writeFileSync(
+        join(dir, "index.html"),
+        `<audio id="music-bed" src="bed.wav" data-start="0" ${length} loop></audio>\n` +
+          `<audio id="narration" src="narration.wav" data-start="7"></audio>\n`,
+      );
+      const run = runCarve(dir);
+      assert.equal(run.status, 0, run.stderr);
+      const written = readFileSync(join(dir, "index.html"), "utf8");
+      const automation = written.match(/data-automation="([^"]*)"/)[1].replaceAll("&quot;", '"');
+      const deep = JSON.parse(automation)
+        .lanes.flatMap((lane) => lane.points)
+        .filter((point) => point.v < -9);
+      assert.ok(Math.abs(Math.min(...deep.map((p) => p.t)) - 7) < 0.3, automation);
+    }
+  }));
+
+test("a looping voice is carved for as long as it repeats", () =>
+  inTempDir((dir) => {
+    assert.equal(tone(join(dir, "bed.wav"), 8, 220).status, 0);
+    assert.equal(tone(join(dir, "narration.wav"), 4, 1000).status, 0);
+    const carvedUntil = (voice, bedStart) => {
+      writeFileSync(
+        join(dir, "index.html"),
+        `<audio id="music-bed" src="bed.wav" data-start="${bedStart}"></audio>\n` +
+          `<audio id="narration" src="narration.wav" data-start="0" ${voice} loop></audio>\n`,
+      );
+      const run = runCarve(dir);
+      assert.equal(run.status, 0, run.stderr);
+      const written = readFileSync(join(dir, "index.html"), "utf8");
+      const automation = written.match(/data-automation="([^"]*)"/)[1].replaceAll("&quot;", '"');
+      const deep = JSON.parse(automation)
+        .lanes.slice(0, -1)
+        .flatMap((lane) => lane.points)
+        .filter((point) => point.v < -9);
+      return Math.max(...deep.map((p) => p.t));
+    };
+    const near = (at, end) =>
+      assert.ok(Math.abs(at - end) < 0.5, `carve ends at ${at}, not ${end}`);
+    near(carvedUntil('data-duration="6" data-playback-rate="2"', 3), 3);
+    near(carvedUntil("", 3), 8);
+  }));
+
+test("speech past a trimmed bed's duration does not skew the carved EQ bands", () =>
+  inTempDir((dir) => {
+    assert.equal(tone(join(dir, "bed.wav"), 8, 220).status, 0);
+    const speech = join(dir, "narration.wav");
+    const made = spawnSync(
+      "ffmpeg",
+      [
+        "-y",
+        "-loglevel",
+        "error",
+        "-f",
+        "lavfi",
+        "-i",
+        "sine=frequency=400:duration=1",
+        "-f",
+        "lavfi",
+        "-i",
+        "sine=frequency=1000:duration=6",
+        "-filter_complex",
+        "[0:a][1:a]concat=n=2:v=0:a=1[out]",
+        "-map",
+        "[out]",
+        speech,
+      ],
+      { encoding: "utf8" },
+    );
+    assert.equal(made.status, 0, made.stderr);
+    writeFileSync(
+      join(dir, "index.html"),
+      `<audio id="music-bed" src="bed.wav" data-start="0" data-duration="1"></audio>\n` +
+        `<audio id="narration" src="narration.wav" data-start="0"></audio>\n`,
+    );
+    const run = runCarve(dir);
+    assert.equal(run.status, 0, run.stderr);
+    const written = readFileSync(join(dir, "index.html"), "utf8");
+    const chain = JSON.parse(written.match(/data-fx-chain="([^"]*)"/)[1].replaceAll("&quot;", '"'));
+    const eq = chain.nodes.filter((n) => n.fromCarve && typeof n.params?.frequency === "number");
+    assert.ok(eq.length >= 2, `expected carve EQ nodes, got ${JSON.stringify(chain.nodes)}`);
+    const gainNear = (hz) =>
+      eq.reduce((best, n) =>
+        Math.abs(n.params.frequency - hz) < Math.abs(best.params.frequency - hz) ? n : best,
+      ).params.gain;
+    assert.ok(
+      gainNear(400) < gainNear(1000),
+      `expected 400 Hz cut (${gainNear(400)} dB) deeper than 1000 Hz (${gainNear(1000)} dB)`,
+    );
+  }));
+
+test("a bed shortened by data-playback-start refuses non-overlapping speech without writing", () =>
+  inTempDir((dir) => {
+    assert.equal(tone(join(dir, "bed.wav"), 8, 220).status, 0);
+    assert.equal(tone(join(dir, "short.wav"), 1, 800).status, 0);
+    const plain =
+      `<audio id="music-bed" src="bed.wav" data-playback-start="7"></audio>\n` +
+      `<audio id="narration" src="short.wav" data-start="2"></audio>\n`;
+    writeFileSync(join(dir, "index.html"), plain);
+    const autoRun = runCarve(dir);
+    assert.equal(autoRun.status, 1, autoRun.stderr);
+    assert.match(autoRun.stderr, /do not overlap/);
+    assert.equal(readFileSync(join(dir, "index.html"), "utf8"), plain);
+
+    const existing =
+      `<audio id="music-bed" src="bed.wav" data-playback-start="7" data-fx-chain="{&quot;version&quot;:1,&quot;nodes&quot;:[{&quot;id&quot;:&quot;eq1&quot;,&quot;type&quot;:&quot;eq&quot;,&quot;enabled&quot;:true,&quot;fromCarve&quot;:true,&quot;params&quot;:{&quot;frequency&quot;:800,&quot;gain&quot;:-6,&quot;q&quot;:1.4}}]}"></audio>\n` +
+      `<audio id="narration" src="short.wav" data-start="2"></audio>\n`;
+    writeFileSync(join(dir, "index.html"), existing);
+    const explicitRun = spawnSync(
+      process.execPath,
+      [
+        join(SCRIPTS_DIR, "carve.mjs"),
+        "--comp",
+        "index.html",
+        "--bed",
+        "music-bed",
+        "--voice",
+        "narration",
+      ],
+      { cwd: dir, encoding: "utf8" },
+    );
+    assert.equal(explicitRun.status, 1, explicitRun.stderr);
+    assert.match(explicitRun.stderr, /do not overlap/);
+    assert.equal(readFileSync(join(dir, "index.html"), "utf8"), existing);
+  }));
+
 // fails without the fix: main() read the composition with readFileSync, which follows a link at the name.
 test("a link at the composition name stops the carve before anything is read or written", () =>
   inTempDir((dir) => {
@@ -706,3 +877,122 @@ test("a malformed JSON attribute on the bed stops the carve through its own mess
       assert.equal(readFileSync(join(dir, "index.html"), "utf8"), html);
     }
   }));
+
+test("a bed whose attributes are in single quotes keeps its own lane beside the carve's", () =>
+  inTempDir((dir) => {
+    assert.equal(tone(join(dir, "bed.wav"), 3, 220).status, 0);
+    assert.equal(tone(join(dir, "narration.wav"), 3, 1000).status, 0);
+    const lanes = [{ target: "volume", points: [{ t: 0, v: 1 }] }];
+    writeFileSync(
+      join(dir, "index.html"),
+      `<audio id='music-bed' src='bed.wav' title='A > B' data-automation = '${JSON.stringify({ version: 1, lanes })}'></audio>\n` +
+        `<audio id='narration' src='narration.wav'></audio>\n`,
+    );
+    for (let i = 0; i < 2; i++) {
+      const run = runCarve(dir);
+      assert.equal(run.status, 0, run.stderr);
+      const html = readFileSync(join(dir, "index.html"), "utf8");
+      assert.ok(html.includes("title='A > B'"), html);
+      const written = [...html.matchAll(/data-automation\s*=\s*["']([^"']*)["']/g)];
+      assert.equal(written.length, 1, html);
+      const automation = JSON.parse(written[0][1].replaceAll("&quot;", '"'));
+      assert.deepEqual(automation.lanes[0], lanes[0]);
+      assert.ok(automation.lanes.length > 1, "the carve wrote no lanes");
+    }
+  }));
+
+test("carve skips scripts, iframes, comments, and custom elements, allows self-closing svg title, and preserves $&", () =>
+  inTempDir((dir) => {
+    assert.equal(tone(join(dir, "bed.wav"), 3, 220).status, 0);
+    assert.equal(tone(join(dir, "narration.wav"), 3, 1000).status, 0);
+    const svgLine = `<svg><title/></svg>`;
+    const iframeLine = `<iframe><audio id='music-bed' src='bed.wav'></audio></iframe>`;
+    const scriptLine = `<script>const tag = "<audio id='music-bed' src='bed.wav'></audio>";</script>`;
+    const commentLine = `<!-- <audio id="music-bed" src="bed.wav"></audio> -->`;
+    const customLine = `<audio-player id="music-bed" src="bed.wav"></audio-player>`;
+    writeFileSync(
+      join(dir, "index.html"),
+      `${svgLine}\n${iframeLine}\n${scriptLine}\n${commentLine}\n${customLine}\n` +
+        `<audio id="music-bed" src="bed.wav" title="hello $&"></audio>\n` +
+        `<audio id="narration" src="narration.wav"></audio>\n`,
+    );
+    const run = runCarve(dir);
+    assert.equal(run.status, 0, run.stderr);
+    const html = readFileSync(join(dir, "index.html"), "utf8");
+    const lines = html.trim().split("\n");
+    assert.equal(lines[0], svgLine);
+    assert.equal(lines[1], iframeLine);
+    assert.equal(lines[2], scriptLine);
+    assert.equal(lines[3], commentLine);
+    assert.equal(lines[4], customLine);
+    assert.ok(lines[5].includes('title="hello $&"'), lines[5]);
+    assert.ok(lines[5].includes("data-fx-carve="), lines[5]);
+    assert.equal((lines[5].match(/<audio\b/g) ?? []).length, 1, lines[5]);
+  }));
+
+test("a save while Carve is running keeps the newer composition", () =>
+  inTempDir((dir) => {
+    assert.equal(tone(join(dir, "bed.wav"), 3, 220).status, 0);
+    assert.equal(tone(join(dir, "narration.wav"), 3, 1000).status, 0);
+    writeComposition(dir, "narration.wav");
+    const edit = `data:text/javascript,import {writeFileSync} from "node:fs";
+      const write = process.stdout.write.bind(process.stdout);
+      process.stdout.write = (text, ...args) => {
+        if (String(text).startsWith("carve ")) writeFileSync("index.html", "new edit");
+        return write(text, ...args);
+      };`;
+    const run = spawnSync(
+      process.execPath,
+      ["--import", edit, join(SCRIPTS_DIR, "carve.mjs"), "--comp", "index.html"],
+      { cwd: dir, encoding: "utf8" },
+    );
+    assert.equal(readFileSync(join(dir, "index.html"), "utf8"), "new edit");
+    assert.equal(run.status, 1);
+    assert.match(run.stderr, /changed/i);
+    assert.doesNotMatch(run.stdout, /wrote index.html/);
+    assert.deepEqual(readdirSync(dir).sort(), ["bed.wav", "index.html", "narration.wav"]);
+  }));
+
+test("a replacement during the final Carve read survives", () =>
+  inTempDir((dir) => {
+    const comp = join(dir, "index.html");
+    writeFileSync(comp, "old");
+    const script = `
+      import fs from "node:fs";
+      import { syncBuiltinESMExports } from "node:module";
+      import { saveComposition } from ${JSON.stringify(new URL("./carve.mjs", import.meta.url).href)};
+      const read = fs.readFileSync;
+      fs.readFileSync = (fd, ...args) => {
+        const result = read(fd, ...args);
+        if (typeof fd === "number") {
+          fs.writeFileSync("replacement", "new edit");
+          fs.renameSync("replacement", "index.html");
+        }
+        return result;
+      };
+      syncBuiltinESMExports();
+      saveComposition("index.html", "carved", undefined, "old");`;
+    const run = spawnSync(process.execPath, ["--input-type=module", "--eval", script], {
+      cwd: dir,
+      encoding: "utf8",
+    });
+    assert.equal(readFileSync(comp, "utf8"), "new edit");
+    assert.equal(run.status, 1);
+    assert.match(run.stderr, /changed/i);
+    assert.deepEqual(readdirSync(dir), ["index.html"]);
+  }));
+
+test(
+  "a permission change while Carve writes survives",
+  { skip: process.platform === "win32" },
+  () =>
+    inTempDir((dir) => {
+      const comp = join(dir, "index.html");
+      writeFileSync(comp, "old", { mode: 0o644 });
+      assert.throws(
+        () => saveComposition(comp, "carved", () => chmodSync(comp, 0o400), "old"),
+        /changed/,
+      );
+      assert.deepEqual(modeAndText(comp), [0o400, "old"]);
+    }),
+);

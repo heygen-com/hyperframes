@@ -1,5 +1,5 @@
 import { hasFrameLocation } from "@hyperframes/core";
-import { PageScriptBusyError } from "./pageResponsiveness.js";
+import { isPageCrashedError, PageScriptBusyError } from "./pageResponsiveness.js";
 
 export type CaptureFailureKind =
   | "cancelled"
@@ -19,6 +19,10 @@ export interface CaptureWorkerDiagnostic {
   lines: readonly string[];
 }
 
+function frozenCopy<T>(values: readonly T[] = []): readonly T[] {
+  return Object.freeze([...values]);
+}
+
 export class CaptureFailure extends Error {
   readonly kind: CaptureFailureKind;
   readonly cause: unknown;
@@ -26,6 +30,7 @@ export class CaptureFailure extends Error {
   readonly pageErrorLines: readonly string[];
   readonly sessionModes: readonly string[];
   readonly frameModes: readonly string[];
+  readonly reusableWorkerIds: readonly number[];
   readonly launchModes: readonly string[];
   readonly pageBusy: boolean;
 
@@ -37,6 +42,7 @@ export class CaptureFailure extends Error {
     pageErrorLines?: readonly string[];
     sessionModes?: readonly string[];
     frameModes?: readonly string[];
+    reusableWorkerIds?: readonly number[];
     launchModes?: readonly string[];
     pageBusy?: boolean;
   }) {
@@ -49,10 +55,11 @@ export class CaptureFailure extends Error {
         Object.freeze({ ...diagnostic, lines: Object.freeze([...diagnostic.lines]) }),
       ),
     );
-    this.pageErrorLines = Object.freeze([...(input.pageErrorLines ?? [])]);
-    this.sessionModes = Object.freeze([...(input.sessionModes ?? [])]);
-    this.frameModes = Object.freeze([...(input.frameModes ?? [])]);
-    this.launchModes = Object.freeze([...(input.launchModes ?? [])]);
+    this.pageErrorLines = frozenCopy(input.pageErrorLines);
+    this.sessionModes = frozenCopy(input.sessionModes);
+    this.frameModes = frozenCopy(input.frameModes);
+    this.reusableWorkerIds = frozenCopy(input.reusableWorkerIds);
+    this.launchModes = frozenCopy(input.launchModes);
     this.pageBusy = input.pageBusy ?? pageBusyOf(input.kind, input.cause);
     if (input.cause instanceof Error && input.cause.stack) this.stack = input.cause.stack;
   }
@@ -105,6 +112,7 @@ const MEMORY_EXHAUSTION_ERROR_PATTERNS = [
   /Cannot create a string longer than/i,
   /Reached heap limit/i,
   /JavaScript heap out of memory/i,
+  /Protocol error \(HeadlessExperimental\.beginFrame\): Out of memory\b/i,
   /capture memory limit reached/i,
 ];
 
@@ -113,6 +121,8 @@ const MEMORY_EXHAUSTION_ERROR_PATTERNS = [
 // parallel capture, so unrelated WebGL diagnostics are not misclassified.
 const BUN_MEMORY_EXHAUSTION_EXACT_MESSAGE = /^out of memory\.?$/i;
 const BUN_MEMORY_EXHAUSTION_WRAPPED_WORKER_MESSAGE = /\bworker \d+: out of memory\.?(?:;|$)/i;
+
+const WINDOWS_MEMORY_EXHAUSTION = /paging file is too small/i;
 
 const VERIFICATION_ERROR_PATTERNS = [
   /DrawElementVerificationError/i,
@@ -217,6 +227,7 @@ const ORDERED_KIND_RULES: readonly (readonly [CaptureFailureKind, (message: stri
       (message) =>
         matchesAny(message, AUTHORING_ERROR_PATTERNS) || isCompositionScriptStartupError(message),
     ],
+    ["memory_exhaustion", (message) => WINDOWS_MEMORY_EXHAUSTION.test(message)],
   ];
 
 export function causedByStop(error: unknown, signal: AbortSignal | undefined): boolean {
@@ -236,6 +247,7 @@ function classifyKind(
   if (causedByStop(error, signal) || /(?:render|capture)?_?cancelled|AbortError/i.test(message)) {
     return "cancelled";
   }
+  if (isPageCrashedError(error)) return "transient_browser";
   const rule = ORDERED_KIND_RULES.find(([, matches]) => matches(message));
   if (rule) return rule[0];
   return ioError(error, message) ? "io" : "unknown";
