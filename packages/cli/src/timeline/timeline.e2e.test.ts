@@ -487,6 +487,26 @@ describe.concurrent("timeline edit command", () => {
     }
   });
 
+  it.each([
+    ["alone", ["move", "#clip", "-0.5"], 'data-start="0.5"'],
+    ["before a flag", ["move", "#clip", "-0.5", "--overwrite"], 'data-start="0.5"'],
+    [
+      "as a flag's value",
+      ["duplicate", "#clip", "--at", "-0.5"],
+      'id="clip-copy" data-start="0.5"',
+    ],
+  ])("reads a negative time %s as the time", async (_name, args, written) => {
+    const dir = project();
+    try {
+      const result = await run(dir, ...args);
+      expect(result.status, result.stderr).toBe(0);
+      expect(JSON.parse(result.stdout)).toMatchObject({ ok: true });
+      expect(readFileSync(join(dir, "index.html"), "utf8")).toContain(written);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("refuses overlap", async () => {
     const dir = project();
     try {
