@@ -5,8 +5,14 @@
 // the field does not fail — it silently exports the wrong video (#3549). The
 // default therefore lives in startRender, which every control routes through.
 
+import { act } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { startRenderAndReadBody, type MountedQueue } from "./renderQueueTestHarness";
+import {
+  mountRenderQueue,
+  startRenderAndReadBody,
+  stubRenderFetch,
+  type MountedQueue,
+} from "./renderQueueTestHarness";
 
 vi.mock("../../telemetry/policy", () => ({ browserTelemetryAllowed: () => false }));
 vi.mock("../../telemetry/config", () => ({ getAnonymousId: () => "unused" }));
@@ -85,5 +91,36 @@ describe("GIF export transport", () => {
   it("omits GIF options for video exports", async () => {
     const body = await renderBody(null, { format: "mp4", gifLoop: 3 });
     expect(body).not.toHaveProperty("gifLoop");
+  });
+});
+
+describe("render job addresses", () => {
+  it("keep a job id from a folder named with # whole", async () => {
+    const fetchMock = stubRenderFetch();
+    fetchMock.mockImplementation(async () => Response.json({ jobId: "C# tips_1" }));
+    const opened: string[] = [];
+    vi.stubGlobal(
+      "EventSource",
+      class {
+        constructor(url: string) {
+          opened.push(url);
+        }
+        close(): void {}
+        addEventListener(): void {}
+      },
+    );
+    queue = mountRenderQueue(useRenderQueue, "C# tips");
+    const api = queue.api();
+
+    await act(async () => {
+      await api.startRender({});
+      await api.cancelRender("C# tips_1");
+      await api.deleteRender("C# tips_1");
+    });
+
+    expect(opened).toEqual(["/api/render/C%23%20tips_1/progress"]);
+    const requested = fetchMock.mock.calls.map(([url]) => url);
+    expect(requested).toContain("/api/render/C%23%20tips_1/cancel");
+    expect(requested).toContain("/api/render/C%23%20tips_1");
   });
 });

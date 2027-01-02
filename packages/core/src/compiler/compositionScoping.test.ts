@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { describe, expect, it, vi } from "vitest";
 import { parseHTML } from "linkedom";
 import { JSDOM } from "jsdom";
@@ -141,6 +143,45 @@ body { margin: 0; }
     expect(scoped).toContain("width: 560px");
     // Regular selectors still scope as usual.
     expect(scoped).toContain('[data-composition-id="scene"] .title { opacity: 0; }');
+  });
+
+  describe.each([false, true])("rules that start at the page (root on the host: %s)", (onHost) => {
+    const colorOf = (css: string) => {
+      const scoped = scopeCssToComposition(css, "scene", undefined, "card", {
+        compoundAuthoredRoot: onHost,
+        scopeRootSelectors: true,
+      });
+      const card = `<h1 class="title">Scene</h1>`;
+      const { window } = new JSDOM(`<style>${scoped}</style><h1 class="title" id="film">Film</h1>
+        ${
+          onHost
+            ? `<div data-composition-id="scene" data-hf-authored-id="card">${card}</div>`
+            : `<div data-composition-id="scene"><div class="card" data-hf-inner-root data-hf-authored-id="card">${card}</div></div>`
+        }`);
+      const color = (selector: string) =>
+        window.getComputedStyle(window.document.querySelector(selector)!).color;
+      return { scene: color("[data-composition-id] .title"), film: color("#film") };
+    };
+    const black = colorOf("").film;
+
+    it.each([
+      "body .title",
+      "html body .title",
+      ":root .title",
+      "body #card .title",
+      "body > #card .title",
+      "html > body > #card > .title",
+    ])("style the scene and nothing else in the film: %s", (selector) => {
+      expect(colorOf(`${selector} { color: red; }`)).toEqual({
+        scene: "rgb(255, 0, 0)",
+        film: black,
+      });
+    });
+
+    it("keep their weight against the scene's other rules", () => {
+      const css = `html body .title { color: red; } body .title { color: lime; } .title { color: blue; }`;
+      expect(colorOf(css).scene).toBe("rgb(255, 0, 0)");
+    });
   });
 
   it("does not scope the universal selector even with scopeRootSelectors", () => {
@@ -519,6 +560,55 @@ body { margin: 0; }
     expect(gsapTargets).toEqual([["second"]]);
   });
 
+  describe("SplitText", () => {
+    const { resolve } = createRequire(import.meta.url);
+    const libraries = ["gsap/dist/gsap.js", "gsap/dist/SplitText.js"].map((file) =>
+      readFileSync(resolve(file), "utf8"),
+    );
+    function splitInEachScene(script: string, loaded = libraries) {
+      const { window } = new JSDOM(
+        ["a", "b"]
+          .map(
+            (id) =>
+              `<div data-composition-id="${id}"><h1 class="title">1</h1><p><i class="title">2</i></p></div>`,
+          )
+          .join(""),
+        { runScripts: "outside-only" },
+      );
+      Object.assign(window.document, { fonts: { status: "loaded" } });
+      for (const library of loaded) window.eval(library);
+      const split: Record<string, string> = {};
+      for (const id of ["a", "b"]) {
+        window.eval(wrapScopedCompositionScript(`${script}\nwindow.found = found;`, id));
+        const found: Element[] = Array.from(window.found);
+        split[id] = found
+          .map((el) => el.closest("[data-composition-id]")?.getAttribute("data-composition-id"))
+          .join("");
+      }
+      return split;
+    }
+
+    it.each([
+      `gsap.registerPlugin(SplitText); const found = SplitText.create(".title", { type: "chars" }).elements;`,
+      `const found = new SplitText([".title"], { type: "chars" }).elements;`,
+      `const SplitText = window.SplitText; const found = SplitText.create(".title", { type: "chars" }).elements;`,
+      `const found = SplitText.create(document.querySelectorAll(".title"), { type: "chars" }).elements;`,
+    ])("splits only the scene's own elements: %s", (script) => {
+      expect(splitInEachScene(script)).toEqual({ a: "aa", b: "bb" });
+    });
+
+    it("still looks only inside the scope of gsap.context", () => {
+      const script = `let found;
+        gsap.context(() => { found = SplitText.create(".title", { type: "chars" }).elements; }, document.querySelector("p"));`;
+      expect(splitInEachScene(script)).toEqual({ a: "a", b: "b" });
+    });
+
+    it("reads as missing on a page that has not loaded it", () => {
+      const script = `const found = typeof SplitText === "undefined" ? [document.querySelector("p")] : [];`;
+      expect(splitInEachScene(script, libraries.slice(0, 1))).toEqual({ a: "a", b: "b" });
+    });
+  });
+
   it("executes document and GSAP selectors inside the composition root", () => {
     const { document } = parseHTML(`
       <div data-composition-id="scene" data-start="intro"><h1 class="title">Scene</h1></div>
@@ -556,6 +646,72 @@ window.__timelines.scene = tl;
     expect(fakeWindow.__selectedTitle).toBe("Scene");
     expect(fakeWindow.__selectedRootTitle).toBe("Scene");
     expect(gsapTargets).toEqual([["Scene"], ["Scene"]]);
+  });
+
+  it.each([
+    ["window.gsap", `window.gsap.set(".title", { x: 50 });`, [0, 50]],
+    ["quickSetter", `gsap.quickSetter(".title", "x", "px")(50);`, [0, 50]],
+    ["quickTo", `gsap.quickTo(".title", "x")(50).progress(1);`, [0, 50]],
+    [
+      "getProperty",
+      `gsap.set(".title", { x: 20 }); gsap.set(".title", { x: gsap.getProperty(".title", "x") + 30 });`,
+      [0, 50],
+    ],
+    [
+      "killTweensOf",
+      `gsap.to(".title", { x: 50, duration: 1 }); gsap.killTweensOf(".title");`,
+      [80, 0],
+    ],
+    [
+      "getTweensOf",
+      `gsap.to(".title", { x: 50, duration: 1 }); gsap.getTweensOf(".title").forEach((tween) => tween.kill());`,
+      [80, 0],
+    ],
+  ])("keeps %s with a selector inside the composition root", (_, script, [other, scene]) => {
+    const { window } = new JSDOM(
+      `<div data-composition-id="other"><h1 class="title">Other</h1></div>
+       <div data-composition-id="scene"><h1 class="title">Scene</h1></div>`,
+      { runScripts: "outside-only" },
+    );
+    window.eval(readFileSync(createRequire(import.meta.url).resolve("gsap/dist/gsap.js"), "utf8"));
+    if (other > 0) {
+      window.eval(
+        wrapScopedCompositionScript(`gsap.to(".title", { x: ${other}, duration: 1 });`, "other"),
+      );
+    }
+    window.eval(wrapScopedCompositionScript(script, "scene"));
+    window.eval(`gsap.globalTimeline.getChildren().forEach((tween) => tween.progress(1));`);
+    const xOf = (id: string) =>
+      window.eval(`gsap.getProperty('[data-composition-id="${id}"] .title', "x")`);
+
+    expect([xOf("other"), xOf("scene")]).toEqual([other, scene]);
+    window.close();
+  });
+
+  it.each([
+    [
+      "swap and restore",
+      `var real = window.gsap; window.gsap = { custom: true }; window.gsap = real;`,
+    ],
+    ["guard idiom", `window.gsap = window.gsap || gsap;`],
+    ["direct write-back", `window.gsap = gsap;`],
+  ])("unwraps scoped gsap when a scene writes window.gsap back (%s)", (_, script) => {
+    const { window } = new JSDOM(
+      `<div data-composition-id="other"><h1 class="title">Other</h1></div>
+       <div data-composition-id="scene"><h1 class="title">Scene</h1></div>`,
+      { runScripts: "outside-only" },
+    );
+    window.eval(readFileSync(createRequire(import.meta.url).resolve("gsap/dist/gsap.js"), "utf8"));
+    const pageGsap = window.gsap;
+
+    window.eval(wrapScopedCompositionScript(script, "scene"));
+
+    expect(window.gsap).toBe(pageGsap);
+    window.eval(`window.gsap.set(".title", { x: 50 });`);
+    const xOf = (id: string) =>
+      window.eval(`gsap.getProperty('[data-composition-id="${id}"] .title', "x")`);
+    expect([xOf("other"), xOf("scene")]).toEqual([50, 50]);
+    window.close();
   });
 
   it.each([
@@ -1660,6 +1816,58 @@ describe("wrapScopedCompositionScript — authored source delimiters", () => {
     expect(authored.trim()).toBe("draw();");
     expect(wrapped).toContain("__timelines");
     expect(wrapped.replace(authored, "")).toContain("__timelines");
+  });
+});
+
+describe("wrapScopedCompositionScript — timeline registry assignment", () => {
+  function registryAfter(script: string, mountedAs: string, registry: Record<string, string>) {
+    const dom = new JSDOM(`<div data-composition-id="${mountedAs}"></div>`, {
+      runScripts: "outside-only",
+    });
+    dom.window.eval(`window.__timelines = ${JSON.stringify(registry)};`);
+    dom.window.eval(
+      wrapScopedCompositionScript(
+        script,
+        "card",
+        undefined,
+        `[data-composition-id="${mountedAs}"]`,
+        mountedAs,
+      ),
+    );
+    return JSON.parse(dom.window.eval("JSON.stringify(window.__timelines)"));
+  }
+
+  it.each([
+    ["an object literal", `window.__timelines = { card: "own" };`],
+    ["an empty reset", `window.__timelines = {}; window.__timelines.card = "own";`],
+    ["a spread", `window.__timelines = { ...window.__timelines, card: "own" };`],
+    [
+      "repeated spreads",
+      `window.__timelines = { ...window.__timelines, card: "old" };
+       window.__timelines = { ...window.__timelines, card: "own" };`,
+    ],
+  ])("keeps the timelines of the host and other mounts after %s", (_, script) => {
+    expect(registryAfter(script, "card", { main: "host" })).toEqual({ main: "host", card: "own" });
+    expect(registryAfter(script, "card__hf2", { main: "host", card: "first" })).toEqual({
+      main: "host",
+      card: "first",
+      card__hf2: "own",
+    });
+  });
+
+  it("lists each mount before the scene's shared name, so the runtime plays it with its host", () => {
+    const mount = (timeline: string, mountedAs: string, registry: Record<string, string>) =>
+      registryAfter(`window.__timelines = { card: "${timeline}" };`, mountedAs, registry);
+    const first = mount("one", "card__hf1", { main: "host" });
+    const both = mount("two", "card__hf2", first);
+    expect(both).toEqual({ main: "host", card__hf1: "one", card__hf2: "two", card: "one" });
+    const names = Object.keys(both);
+    expect(names.indexOf("card__hf1")).toBeLessThan(names.indexOf("card"));
+  });
+
+  it("registers a timeline written through a kept reference", () => {
+    const script = `const registry = window.__timelines = {}; registry.card = "own";`;
+    expect(registryAfter(script, "card", { main: "host" })).toEqual({ main: "host", card: "own" });
   });
 });
 

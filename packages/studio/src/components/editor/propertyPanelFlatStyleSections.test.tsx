@@ -97,6 +97,8 @@ describe("FlatStyleSection — Fill", () => {
       (el) => el.textContent === "Gradient",
     );
     expect(gradientSegment?.className).toContain("text-panel-text-0");
+    const strip = host.querySelector<HTMLElement>('[style*="linear-gradient"]');
+    expect(strip?.style.backgroundOrigin).toBe("border-box");
     act(() => root.unmount());
   });
 
@@ -104,7 +106,17 @@ describe("FlatStyleSection — Fill", () => {
     const layered = "radial-gradient(circle, #ff3060, #20a0f0), linear-gradient(#20a0f0, #103060)";
     const { host, root } = renderSection({ "background-image": layered });
     expect(host.querySelector('[aria-label="Stop 1 position"]')).toBeNull();
+    expect(host.textContent).not.toContain("Code tab");
+    const strip = host.querySelector<HTMLElement>('[style*="radial-gradient"]');
+    expect(strip?.style.backgroundOrigin).toBe("border-box");
+    act(() => root.unmount());
+  });
+
+  it("names the Code tab for a gradient over an image, and does not load the image", () => {
+    const overlay = 'linear-gradient(rgba(0,0,0,.5), rgba(0,0,0,.5)), url("hero.jpg")';
+    const { host, root } = renderSection({ "background-image": overlay });
     expect(host.textContent).toContain("Edit this gradient in the Code tab.");
+    expect(host.querySelector('[style*="hero.jpg"]')).toBeNull();
     act(() => root.unmount());
   });
 

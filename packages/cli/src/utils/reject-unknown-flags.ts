@@ -68,18 +68,39 @@ function canNameFlag(tok: string): boolean {
   return tok.startsWith("-") && tok !== "-" && !isNegativeNumber(tok);
 }
 
-function unknownFlagIn(tok: string, known: Set<string>, negatable: Set<string>): string | null {
-  if (!canNameFlag(tok)) return null; // positional or flag value
-  if (tok.startsWith("--")) {
-    const name = tok.slice(2).split("=")[0] ?? "";
-    if (!name || known.has(name)) return null;
-    if (name.startsWith("no-") && negatable.has(name.slice(3))) return null;
-    return `--${name}`;
-  }
+// The boolean a `--no-<flag>=<value>` token tries to negate, else null. citty negates the
+// rest verbatim (`open=false`), so `open` silently stays at its default.
+function negatedWithValue(tok: string, negatable: Set<string>): string | null {
+  if (!tok.startsWith("--no-")) return null;
+  const eq = tok.indexOf("=");
+  if (eq === -1) return null;
+  const base = tok.slice(5, eq);
+  return negatable.has(base) ? base : null;
+}
+
+// A bare `--no-<boolean>` (no `=<value>`) is a known flag: citty negates it.
+function isBareNegation(tok: string, name: string, negatable: Set<string>): boolean {
+  return name.startsWith("no-") && negatable.has(name.slice(3)) && !tok.includes("=");
+}
+
+function unknownLongFlag(tok: string, known: Set<string>, negatable: Set<string>): string | null {
+  const name = tok.slice(2).split("=")[0] ?? "";
+  if (!name || known.has(name) || isBareNegation(tok, name, negatable)) return null;
+  return `--${name}`;
+}
+
+function unknownShortFlag(tok: string, known: Set<string>): string | null {
   for (const ch of tok.slice(1).split("=")[0] ?? "") {
     if (!known.has(ch)) return `-${ch}`; // combined shorts: check each char
   }
   return null;
+}
+
+function unknownFlagIn(tok: string, known: Set<string>, negatable: Set<string>): string | null {
+  if (!canNameFlag(tok)) return null; // positional or flag value
+  return tok.startsWith("--")
+    ? unknownLongFlag(tok, known, negatable)
+    : unknownShortFlag(tok, known);
 }
 
 // Flags agents carry over from other commands or tools, and the one that means the same here.
@@ -130,6 +151,16 @@ export function assertKnownFlags(cmd: CommandDef<ArgsDef>, rawArgs: string[], pa
   const negatable = negatableFlags(args);
   for (const tok of rawArgs) {
     if (tok === "--") break;
+    const negated = negatedWithValue(tok, negatable);
+    if (negated) {
+      throw new CliUsageError(`--no-${negated} does not take a value`, {
+        code: "unknown_flag",
+        hint:
+          negated.length > 1
+            ? `Use --no-${negated} on its own to turn it off, or --${negated}=true/false.`
+            : `Use --no-${negated} on its own, without a value.`,
+      });
+    }
     const bad = unknownFlagIn(tok, known, negatable);
     if (bad) throw unknownFlagError(bad, visibleLongFlags(args), path);
   }

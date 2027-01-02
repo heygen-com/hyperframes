@@ -318,7 +318,7 @@ function applyOne(
       if (patch.op === "remove") {
         setElementStyles(el, { [p.prop]: null });
       } else {
-        setElementStyles(el, { [p.prop]: String(patch.value) });
+        setElementStyles(el, { [p.prop]: String(patch.value) }, patch.styleIndex);
       }
       break;
     }

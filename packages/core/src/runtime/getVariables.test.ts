@@ -386,6 +386,73 @@ describe("css variable injection (figma brand-token chain)", () => {
     }
   });
 
+  it("gives variables named in Korean, Japanese or Cyrillic a CSS name each", async () => {
+    const { injectCompositionCssVariables } = await import("./getVariables");
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const variables = [
+      ["figma:브랜드/제목", "#111111"],
+      ["figma:브랜드/배경", "#222222"],
+      ["ブランド/ガイド", "#333333"],
+      ["Цвет/Фон", "#444444"],
+    ].map(([id, value]) => ({ id, type: "color", label: id, default: value }));
+    const root = document.createElement("div");
+    root.setAttribute(VARIABLES_ATTR, JSON.stringify(variables));
+    document.body.append(root);
+    injectCompositionCssVariables(document);
+    const defined = (name: string) => root.style.getPropertyValue(name);
+    expect(defined("--figma-브랜드-제목")).toBe("#111111");
+    expect(defined("--figma-브랜드-배경")).toBe("#222222");
+    expect(defined("--ブランド-ガイド")).toBe("#333333");
+    expect(defined("--цвет-фон")).toBe("#444444");
+    expect(warn).not.toHaveBeenCalled();
+    warn.mockRestore();
+  });
+
+  it("keeps the old CSS name that a saved component reads, with the changed value", async () => {
+    const { injectCompositionCssVariables } = await import("./getVariables");
+    const id = "figma:브랜드/primary";
+    const declared = [{ id, type: "color", label: "p", default: "#112233" }];
+    document.body.innerHTML = `<div id="root" ${VARIABLES_ATTR}='${JSON.stringify(declared)}'><p style="color: var(--figma-primary, #ff4d00)"></p></div>`;
+    const root = document.getElementById("root") as HTMLElement;
+    injectCompositionCssVariables(document);
+    expect(root.style.getPropertyValue("--figma-primary")).toBe("#112233");
+    (window as Window & { __hfVariables?: Record<string, unknown> }).__hfVariables = {
+      [id]: "#00ff99",
+    };
+    injectCompositionCssVariables(document);
+    expect(root.style.getPropertyValue("--figma-primary")).toBe("#00ff99");
+    expect(root.style.getPropertyValue("--figma-브랜드-primary")).toBe("#00ff99");
+  });
+
+  it("leaves an old CSS name alone when variables share it or the page sets it", async () => {
+    const { injectCompositionCssVariables } = await import("./getVariables");
+    const declare = (...ids: string[]) =>
+      JSON.stringify(ids.map((id, i) => ({ id, type: "color", label: id, default: `#${i}12233` })));
+    document.body.innerHTML =
+      `<div id="shared" ${VARIABLES_ATTR}='${declare("브랜드/primary", "강조/primary")}'></div>` +
+      `<div id="taken" ${VARIABLES_ATTR}='${declare("브랜드/accent", "accent")}'></div>` +
+      `<div id="set" style="--brand: red" ${VARIABLES_ATTR}='${declare("색/brand")}'></div>`;
+    injectCompositionCssVariables(document);
+    const defined = (el: string, name: string) =>
+      (document.getElementById(el) as HTMLElement).style.getPropertyValue(name);
+    expect(defined("shared", "--primary")).toBe("");
+    expect(defined("taken", "--accent")).toBe("#112233");
+    expect(defined("set", "--brand")).toBe("red");
+    expect(defined("set", "--색-brand")).toBe("#012233");
+  });
+
+  it("names a variable the same whether its letters are composed or not", async () => {
+    const { cssVariableName } = await import("../tokenSlug");
+    expect(cssVariableName("제목".normalize("NFD"))).toBe("--제목");
+  });
+
+  it("keeps the CSS names that accented Latin and symbol-only ids already have", async () => {
+    const { cssVariableName } = await import("../tokenSlug");
+    expect(cssVariableName("título")).toBe("--t-tulo");
+    expect(cssVariableName("Überschrift")).toBe("--berschrift");
+    expect(cssVariableName("!!!")).toBe("--node");
+  });
+
   it("defines declared variables on the DECLARING element, not globally", async () => {
     const { injectCompositionCssVariables } = await import("./getVariables");
     document.body.innerHTML = `<div id="root" ${VARIABLES_ATTR}='[{"id":"figma:brand/primary","type":"color","label":"p","default":"#112233"}]'></div>`;

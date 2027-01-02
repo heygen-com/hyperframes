@@ -903,6 +903,31 @@ describe("bundleToSingleHtml", () => {
     expect(classic.join("")).not.toContain("import * as THREE");
   });
 
+  it.each(["files", "inline templates"])(
+    "plays each scene's own @keyframes when scenes in %s share a name",
+    async (kind) => {
+      const scene = (id: string, to: string) => `<template id="${id}-template">
+  <div data-composition-id="${id}"><style>.box { animation: move 1s; }
+    @keyframes move { to { translate: ${to}; } }</style><i class="box"></i></div></template>`;
+      const files = { "a.html": scene("a", "9px"), "b.html": scene("b", "5px") };
+      const host = (id: string) =>
+        `<div data-composition-id="${id}"${kind === "files" ? ` data-composition-src="${id}.html"` : ""}></div>`;
+      const dir = makeTempProject({
+        "index.html": `<!doctype html><html><body><div data-composition-id="main">
+          ${host("a")}${host("b")}</div>${kind === "files" ? "" : Object.values(files).join("")}</body></html>`,
+        ...(kind === "files" ? files : {}),
+      });
+
+      const css = styleText(await bundleToSingleHtml(dir));
+
+      const plays = (id: string) => {
+        const name = css.match(new RegExp(`"${id}"\\] \\.box \\{\\s*animation: (\\S+) 1s`))?.[1];
+        return css.match(new RegExp(`@keyframes ${name} \\{\\s*to \\{\\s*translate: (\\w+)`))?.[1];
+      };
+      expect([plays("a"), plays("b")]).toEqual(["9px", "5px"]);
+    },
+  );
+
   it("binds a <template> composition authored in a mounted file to that file", async () => {
     const dir = makeTempProject({
       "index.html": `<!doctype html>
@@ -1336,6 +1361,30 @@ describe("bundleToSingleHtml", () => {
 
     // Scripts from template should be included
     expect(bundled).toContain('__timelines["logo-reveal"]');
+  });
+
+  it("keeps an inline template's styles and scripts that sit beside its root", async () => {
+    const style = `<style>.logo { color: gold; }</style>`;
+    const script = `<script>window.logoScriptRan = true;</script>`;
+    const bundle = (template: string) =>
+      bundleToSingleHtml(
+        makeTempProject({
+          "index.html": `<!doctype html><html><body>
+  <div data-composition-id="main"><div data-composition-id="logo"></div></div>
+  <template id="logo-template">${template}</template></body></html>`,
+        }),
+      );
+
+    const inside = await bundle(
+      `<div data-composition-id="logo"><b class="logo">Logo</b>${style}${script}</div>`,
+    );
+    const beside = await bundle(
+      `${style}<div data-composition-id="logo"><b class="logo">Logo</b></div>${script}`,
+    );
+
+    expect(inside).toContain("color: gold");
+    expect(inside).toContain("window.logoScriptRan = true");
+    expect(beside).toBe(inside);
   });
 
   it("does not inline template when host already has content", async () => {

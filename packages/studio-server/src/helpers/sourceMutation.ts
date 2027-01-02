@@ -615,6 +615,7 @@ export function trimElementInHtml(
     return { html: source, refusal: "before-media-start" };
   el.setAttribute("data-start", String(to.start));
   el.setAttribute("data-duration", String(to.duration));
+  el.removeAttribute("data-end");
   return { html: serializeSourceDocument(page) };
 }
 

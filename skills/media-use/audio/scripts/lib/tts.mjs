@@ -296,6 +296,9 @@ audio = client.text_to_speech.convert(
 save(audio, sys.argv[3])
 `;
 
+// `hyperframes tts` takes only these regional codes; transcription takes only the short ones.
+const KOKORO_LANGS = { fr: "fr-fr", pt: "pt-br" };
+
 // ── synthesize one line ───────────────────────────────────────────────────────
 // Writes wav at wavAbs. Returns { ok, words, error } — words is the raw
 // [{text,start,end}] array for HeyGen (native), or null for ElevenLabs/Kokoro
@@ -342,7 +345,7 @@ export async function synthesizeOne({
       "--output",
       staged,
     ];
-    if (lang !== "en") args.push("--lang", lang);
+    if (lang !== "en") args.push("--lang", KOKORO_LANGS[lang] ?? lang);
     if (speed !== 1) args.push("--speed", String(speed));
     return spawnP("npx", args, { cwd: hyperframesDir });
   });

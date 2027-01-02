@@ -304,6 +304,7 @@ export interface JsonPatchOp {
   op: "add" | "remove" | "replace";
   path: string;
   value?: unknown;
+  styleIndex?: number;
 }
 
 /**

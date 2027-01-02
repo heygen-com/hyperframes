@@ -2,7 +2,8 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { isPrivateProjectFileOff } from "./projectDisk.js";
+import { isPrivateProjectFileOff, pinProjectRecordOff } from "./projectDisk.js";
+import { pinProjectRecord } from "./safePath.js";
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -51,5 +52,26 @@ describe.skipIf(!canLink)("the off-loop private-file check", () => {
     expect(await isPrivateProjectFileOff(dir, join(dir, "assets", "logo.txt"))).toBe(false);
     expect(await isPrivateProjectFileOff(dir, join(dir, "assets", "new.txt"))).toBe(false);
     expect(await isPrivateProjectFileOff(dir, join(dir, "assets", "notes.txt"))).toBe(true);
+  });
+});
+
+describe.skipIf(!canLink)("a project record's path, off the event loop", () => {
+  it("is the one the blocking check gives, for a missing file, a link inside and a link outside", async () => {
+    const dir = project();
+    const alias = join(project(), "alias");
+    symlinkSync(dir, alias);
+    symlinkSync(join(dir, "assets"), join(dir, "inside"));
+    symlinkSync(project(), join(dir, "outside"));
+    const records = ["record.json", "inside/record.json", "outside/record.json", "../record.json"];
+    for (const base of [dir, alias]) {
+      const expected = records.map((record) => pinProjectRecord(base, record));
+      expect(await Promise.all(records.map((r) => pinProjectRecordOff(base, r)))).toEqual(expected);
+      expect(expected).toEqual([
+        join(base, "record.json"),
+        join(base, "assets/record.json"),
+        null,
+        null,
+      ]);
+    }
   });
 });

@@ -6,6 +6,7 @@ import {
   STILL_FRAMES,
   backgroundRequest,
   heldStill,
+  loadProjectPage,
   measureShown,
   networkBusy,
   openStudio,
@@ -139,8 +140,7 @@ describe("settling on the page's network", () => {
     const net = {
       inflight: new Set([request]),
       activity: 0,
-      announced: new Map(),
-      since: Date.now(),
+      known: new Map(),
     };
     const ctx = { dir: tmpdir(), files: [], net };
     const start = { ...read(false, 0), net: networkBusy(ctx) };
@@ -163,6 +163,37 @@ describe("settling on the page's network", () => {
     expect(backgroundRequest(request(`${api}/lint-rules`))).toBe(false);
   });
 
+  it("forgets a missed file event on reload but waits for a write during navigation", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "edit-bench-reload-"));
+    try {
+      const files = ["index.html", "scene.html"];
+      for (const file of files) {
+        const path = join(dir, file);
+        writeFileSync(path, "");
+        utimesSync(path, 10, 10);
+      }
+      const net = { inflight: new Set(), activity: 0, known: new Map() };
+      const page = {
+        goto: async () => {},
+        reload: async () => {
+          utimesSync(join(dir, "scene.html"), 30, 30);
+        },
+      };
+      const ctx = { page, dir, files, net };
+      await loadProjectPage(ctx, "http://localhost/");
+      expect(networkBusy(ctx).busy).toBe(false);
+
+      utimesSync(join(dir, "index.html"), 20, 20);
+      expect(networkBusy(ctx).busy).toBe(true);
+      await loadProjectPage(ctx);
+      expect(networkBusy(ctx).busy).toBe(true);
+      net.known.set("scene.html", 31_000);
+      expect(networkBusy(ctx).busy).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true });
+    }
+  });
+
   it("waits for requests in live frames and for the server to announce each written file", () => {
     const dir = mkdtempSync(join(tmpdir(), "edit-bench-net-"));
     try {
@@ -174,8 +205,7 @@ describe("settling on the page's network", () => {
       const net = {
         inflight: new Set([live, request(true), request(null)]),
         activity: 7,
-        announced: new Map(),
-        since: since * 1000,
+        known: new Map([["index.html", since * 1000]]),
       };
       const ctx = { dir, files: ["index.html"], net };
       expect(networkBusy(ctx)).toEqual({ busy: true, activity: 9 });
@@ -184,7 +214,7 @@ describe("settling on the page's network", () => {
       expect(networkBusy(ctx).busy).toBe(false);
       utimesSync(join(dir, "index.html"), since + 5, since + 5);
       expect(networkBusy(ctx).busy).toBe(true);
-      net.announced.set("index.html", since * 1000 + 6000);
+      net.known.set("index.html", since * 1000 + 6000);
       expect(networkBusy(ctx).busy).toBe(false);
     } finally {
       rmSync(dir, { recursive: true });

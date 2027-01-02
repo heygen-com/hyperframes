@@ -59,27 +59,6 @@ export function shouldUseHybridLayeredPath(args: {
   return true;
 }
 
-/**
- * Distribute [0, totalFrames) across `workerCount` workers as roughly
- * equal contiguous slices. Transition-frame boundaries are NOT respected —
- * each worker runs both flavors of compositing on its own session.
- */
-export function distributeLayeredHybridFrameRanges(
-  totalFrames: number,
-  workerCount: number,
-): Array<{ start: number; end: number }> {
-  const safeWorkers = Math.max(1, workerCount);
-  const safeFrames = Math.max(0, totalFrames);
-  const framesPerWorker = Math.max(1, Math.ceil(safeFrames / safeWorkers));
-  const ranges: Array<{ start: number; end: number }> = [];
-  for (let w = 0; w < safeWorkers; w++) {
-    const start = Math.min(safeFrames, w * framesPerWorker);
-    const end = Math.min(safeFrames, start + framesPerWorker);
-    ranges.push({ start, end });
-  }
-  return ranges;
-}
-
 /** Build a Set of frame indices that fall inside any transition window. */
 export function partitionTransitionFrames(
   transitionRanges: ReadonlyArray<Pick<TransitionRange, "startFrame" | "endFrame">>,

@@ -7,6 +7,7 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import ts from "typescript";
 
 const SCANNABLE = new Set([".ts", ".tsx", ".mjs", ".js", ".css", ".py", ".md"]);
@@ -727,20 +728,25 @@ export function openRepo(root) {
     has: (file) => files.has(file),
     source: read,
     // Tried from the repo root, the citing file, its package, then as a path suffix, because
-    // people abbreviate a long path to the part that identifies it.
+    // people abbreviate a long path to the part that identifies it. `path.posix`, because these
+    // are compared with what git prints, and git uses forward slashes on Windows too.
     resolve(cited, from) {
       const candidates = [
-        path.normalize(cited),
-        path.normalize(path.join(path.dirname(from), cited)),
+        path.posix.normalize(cited),
+        path.posix.normalize(path.posix.join(path.posix.dirname(from), cited)),
       ];
-      for (let dir = path.dirname(from); dir !== "." && dir !== "/"; dir = path.dirname(dir)) {
-        if (files.has(path.join(dir, "package.json"))) {
-          candidates.push(path.normalize(path.join(dir, cited)));
+      for (
+        let dir = path.posix.dirname(from);
+        dir !== "." && dir !== "/";
+        dir = path.posix.dirname(dir)
+      ) {
+        if (files.has(path.posix.join(dir, "package.json"))) {
+          candidates.push(path.posix.normalize(path.posix.join(dir, cited)));
           break;
         }
       }
       for (const candidate of candidates) if (files.has(candidate)) return candidate;
-      const suffix = `/${path.normalize(cited)}`;
+      const suffix = `/${path.posix.normalize(cited)}`;
       const loose = cited.includes("/")
         ? tracked.filter((file) => file.endsWith(suffix))
         : (byBasename.get(cited) ?? []);
@@ -749,7 +755,7 @@ export function openRepo(root) {
     },
     // A `packages/<name>/...` path whose package this checkout does not contain.
     namesAbsentPackage(cited) {
-      const parts = path.normalize(cited).split("/");
+      const parts = path.posix.normalize(cited).split("/");
       if (parts[0] !== "packages" || parts.length < 3) return false;
       return !tracked.some((file) => file.startsWith(`packages/${parts[1]}/`));
     },
@@ -1052,7 +1058,7 @@ function proveGateCanFail() {
   process.exit(2);
 }
 
-if (process.argv[1] && import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const root = process.cwd();
   proveGateCanFail();
   const explicit = process.argv.slice(2);

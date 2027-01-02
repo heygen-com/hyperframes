@@ -123,6 +123,6 @@ export const PENDING_MEDIA_DURATION_READERS = [
   "producer/src/services/htmlCompiler.ts resolveMediaDuration",
   "engine/src/services/videoFrameExtractor.ts (extraction window)",
   "engine/src/services/audioMixer.ts",
-  "parsers/src/htmlParser.ts (defaults to 5s, reads only data-media-start)",
+  "parsers/src/htmlParser.ts (defaults to 5s)",
   "studio (timelineDOM.ts, timelineElementHelpers.ts, useTimelineSyncCallbacks.ts)",
 ] as const;

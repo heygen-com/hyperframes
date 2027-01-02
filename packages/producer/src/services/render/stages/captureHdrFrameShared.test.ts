@@ -9,11 +9,7 @@ import { MEDIA_RENDER_ID_ATTR } from "@hyperframes/core";
 import type { CaptureSession } from "@hyperframes/engine";
 import { parseHTML } from "linkedom";
 import { describe, expect, it } from "vitest";
-import {
-  distributeLayeredHybridFrameRanges,
-  partitionTransitionFrames,
-  shouldUseHybridLayeredPath,
-} from "./captureHdrFrameShared.js";
+import { partitionTransitionFrames, shouldUseHybridLayeredPath } from "./captureHdrFrameShared.js";
 import { readSceneElements } from "./captureHdrStage.js";
 
 describe("shouldUseHybridLayeredPath", () => {
@@ -99,55 +95,6 @@ describe("shouldUseHybridLayeredPath", () => {
         workerCount: 6,
       }),
     ).toBe(true);
-  });
-});
-
-describe("distributeLayeredHybridFrameRanges", () => {
-  it("partitions [0, n) into contiguous slices that cover exactly the range", () => {
-    const ranges = distributeLayeredHybridFrameRanges(300, 6);
-    expect(ranges.length).toBe(6);
-    expect(ranges[0]!.start).toBe(0);
-    let prevEnd = 0;
-    for (const r of ranges) {
-      expect(r.start).toBe(prevEnd);
-      expect(r.end).toBeGreaterThanOrEqual(r.start);
-      expect(r.end).toBeLessThanOrEqual(300);
-      prevEnd = r.end;
-    }
-    expect(prevEnd).toBe(300);
-  });
-
-  it("does NOT pin all transition frames to one worker (contiguous chunking spreads them)", () => {
-    // 300 frames, 6 workers → ~50 per worker. Transition window 60-69
-    // (10 frames) falls in worker 1's slice [50, 100). The transition
-    // frames are not all assigned to worker 0.
-    const ranges = distributeLayeredHybridFrameRanges(300, 6);
-    const worker0 = ranges[0]!;
-    const transitionInWorker0 = [];
-    for (let i = 60; i <= 69; i++) {
-      if (i >= worker0.start && i < worker0.end) transitionInWorker0.push(i);
-    }
-    expect(transitionInWorker0.length).toBe(0);
-  });
-
-  it("clamps non-positive workerCount to 1", () => {
-    const ranges = distributeLayeredHybridFrameRanges(100, 0);
-    expect(ranges.length).toBe(1);
-    expect(ranges[0]).toEqual({ start: 0, end: 100 });
-    const negative = distributeLayeredHybridFrameRanges(100, -5);
-    expect(negative.length).toBe(1);
-  });
-
-  it("assigns zero-width ranges to workers past the frame budget", () => {
-    const ranges = distributeLayeredHybridFrameRanges(5, 10);
-    expect(ranges.length).toBe(10);
-    expect(ranges.slice(5).every((r) => r.start === r.end)).toBe(true);
-  });
-
-  it("handles zero-frame inputs", () => {
-    const ranges = distributeLayeredHybridFrameRanges(0, 4);
-    expect(ranges.length).toBe(4);
-    expect(ranges.every((r) => r.start === 0 && r.end === 0)).toBe(true);
   });
 });
 

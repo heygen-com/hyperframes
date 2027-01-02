@@ -1,4 +1,5 @@
 import { parseHTML } from "@hyperframes/parsers/linkedom";
+import { readMediaOffsetSeconds } from "@hyperframes/parsers/media-duration";
 
 const number = (value: string | null | undefined): number | undefined => {
   const parsed = Number(value);
@@ -44,9 +45,7 @@ export function mediaUsedWindows(
       continue;
     }
     const rate = Math.max(1, number(video.getAttribute("data-playback-rate")) ?? 1);
-    const offset =
-      (number(video.getAttribute("data-media-start")) ?? 0) +
-      (number(video.getAttribute("data-playback-start")) ?? 0);
+    const offset = readMediaOffsetSeconds((name) => video.getAttribute(name));
     const seen = used.get(pathname);
     used.set(pathname, {
       fromSeconds: Math.min(seen?.fromSeconds ?? offset, offset),
