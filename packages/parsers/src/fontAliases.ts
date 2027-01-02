@@ -208,3 +208,27 @@ export function resolveAliasDisplayName(alias: string): string | undefined {
   if (!slug) return undefined;
   return CANONICAL_FONT_DISPLAY_NAMES[slug];
 }
+
+export const GENERIC_FONT_FAMILIES = [
+  "serif",
+  "sans-serif",
+  "monospace",
+  "cursive",
+  "fantasy",
+  "system-ui",
+  "ui-serif",
+  "ui-sans-serif",
+  "ui-monospace",
+  "ui-rounded",
+  "math",
+  "emoji",
+  "fangsong",
+  "-apple-system",
+  "blinkmacsystemfont",
+] as const;
+
+export const OS_EMOJI_FONT_FAMILIES = [
+  "apple color emoji",
+  "segoe ui emoji",
+  "segoe ui symbol",
+] as const;

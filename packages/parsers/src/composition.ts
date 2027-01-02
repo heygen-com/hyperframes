@@ -8,6 +8,8 @@ export {
   FONT_ALIAS_KEYS,
   CANONICAL_FONT_DISPLAY_NAMES,
   resolveAliasDisplayName,
+  GENERIC_FONT_FAMILIES,
+  OS_EMOJI_FONT_FAMILIES,
 } from "./fontAliases.js";
 export { fontShorthandFamilies, parseFontShorthand } from "./fontShorthand.js";
 export { decodeUrlPathVariants } from "./utils/urlPath.js";

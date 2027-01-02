@@ -1,4 +1,5 @@
 import { describe, it, expect } from "vitest";
+import { GENERIC_FONT_FAMILIES, OS_EMOJI_FONT_FAMILIES } from "@hyperframes/parsers/composition";
 import { lintHyperframeHtml } from "../hyperframeLinter.js";
 
 async function findByCode(html: string, code: string, isSubComposition = true) {
@@ -370,6 +371,17 @@ p { font: ${font}; }
       expect(findings).toHaveLength(0);
     });
 
+    it.each([...GENERIC_FONT_FAMILIES, ...OS_EMOJI_FONT_FAMILIES, "noto color emoji"])(
+      "does not flag shared OS/generic family %s",
+      async (family) => {
+        const html = `<div data-composition-id="test" data-width="1920" data-height="1080">
+        <style>body { font-family: "Inter", ${family}, sans-serif; }</style>
+      </div>`;
+        const findings = await findByCode(html, "font_family_without_font_face");
+        expect(findings).toHaveLength(0);
+      },
+    );
+
     it("does not flag the revert-layer keyword", async () => {
       const html = `<div data-composition-id="test" data-width="1920" data-height="1080">
         <style>.title { font-family: revert-layer; }</style>
@@ -523,6 +535,14 @@ p { font: ${font}; }
         <style>
           body { font-family: -apple-system, BlinkMacSystemFont, system-ui, sans-serif; }
         </style>
+      </div>`;
+      const findings = await findByCode(html, "font_family_without_font_face");
+      expect(findings).toHaveLength(0);
+    });
+
+    it("does not flag OS emoji fallbacks or auto-resolved Noto Color Emoji", async () => {
+      const html = `<div data-composition-id="test" data-width="1920" data-height="1080">
+        <style>body { font-family: "Inter", "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol", "Noto Color Emoji", sans-serif; }</style>
       </div>`;
       const findings = await findByCode(html, "font_family_without_font_face");
       expect(findings).toHaveLength(0);
