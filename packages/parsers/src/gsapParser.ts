@@ -1474,11 +1474,8 @@ function findStatementPath(path: AstPath): AstPath | null {
   return null;
 }
 
-function insertAfterAnchor(
-  parsed: ParsedGsapAst,
-  newStatement: AstNode,
-  lastCall = parsed.located[parsed.located.length - 1]?.call,
-): void {
+function insertAfterAnchor(parsed: ParsedGsapAst, newStatement: AstNode): void {
+  const lastCall = parsed.located[parsed.located.length - 1]?.call;
   const lastPath = lastCall ? findStatementPath(lastCall.path) : null;
   const timeline = findTimelineDeclarationPath(parsed.ast, parsed.timelineVar);
   const beforeTimeline = !!timeline && !!lastPath && lastPath.node.start < timeline.node.start;
@@ -1832,7 +1829,9 @@ function insertInheritedStateSet(
     anchor.insertAfter(newStatement);
   } else if (parsed.located.length > 0) {
     const firstTween = parsed.located[0]!.call;
-    const stmtPath = findStatementPath(firstTween.path);
+    let stmtPath = findStatementPath(firstTween.path);
+    // A braceless control statement owns a single child, not a statement list.
+    while (stmtPath && !Array.isArray(stmtPath.parentPath.value)) stmtPath = stmtPath.parent;
     if (stmtPath) stmtPath.insertBefore(newStatement);
     else parsed.ast.program.body.unshift(newStatement);
   } else {
@@ -1932,12 +1931,43 @@ type PositionSource = { value: AstNode | undefined; path: AstPath };
 function collectPositionSources(ast: AstNode) {
   const sources = new Map<AstNode, PositionSource[]>();
   const writes = new Map<AstNode, PositionSource[]>();
+  const escaped = new Set<AstNode>();
+  const iteratedFrom = new Map<AstNode, AstNode>();
   function add(param: AstNode, value: AstNode | undefined, path: AstPath, map = sources) {
     const entries = map.get(param) ?? [];
     entries.push({ value, path });
     map.set(param, entries);
   }
   recast.types.visit(ast, {
+    visitIdentifier(path: AstPath) {
+      const binding = bindingOf(path.node, path);
+      if (!binding || binding.node === path.node) return false;
+      const parent = path.parent.node;
+      if (parent.type === "MemberExpression" && parent.property === path.node && !parent.computed)
+        return false;
+      const declaration = binding.parent.node;
+      if (declaration.type === "FunctionDeclaration" && declaration.id === binding.node) {
+        // A callback can receive arguments we cannot see at direct call sites.
+        if (parent.type !== "CallExpression" || parent.callee !== path.node) {
+          for (const param of declaration.params) add(param, undefined, path);
+        }
+      } else if (parent.type === "MemberExpression" && parent.object === path.node) {
+        const use = path.parent.parent.node;
+        if (use.type === "CallExpression" && use.callee === parent) {
+          if (
+            !ITERATION_METHODS.has(staticMemberKey(parent) ?? "") ||
+            !isFunctionNode(use.arguments[0])
+          )
+            escaped.add(binding.node);
+        } else if (use.type === "MemberExpression" && use.object === parent) {
+          escaped.add(binding.node);
+        }
+      } else {
+        // Passing or aliasing the object permits writes through another name.
+        escaped.add(binding.node);
+      }
+      return false;
+    },
     visitVariableDeclarator(path: AstPath) {
       add(path.node.id, path.node.init, path);
       this.traverse(path);
@@ -1961,21 +1991,27 @@ function collectPositionSources(ast: AstNode) {
       if (fn?.type === "FunctionDeclaration" && fn.id === binding?.node) {
         fn.params.forEach((param: AstNode, i: number) => add(param, args[i], path));
       } else if (ITERATION_METHODS.has(callee.property?.name) && args[0]?.params?.length) {
-        const items = bindingOf(callee.object, path)?.parent.node.init ?? callee.object;
+        const table = bindingOf(callee.object, path);
+        const items = table?.parent.node.init ?? callee.object;
         if (items.type === "ArrayExpression") {
-          for (const item of items.elements) add(args[0].params[0], item, path);
+          const param = args[0].params[0];
+          if (table) iteratedFrom.set(param, table.node);
+          for (const item of items.elements) add(param, item, table?.parent ?? path);
         }
       }
       this.traverse(path);
     },
   });
-  return { sources, writes };
+  for (const [param, table] of iteratedFrom) {
+    if (escaped.has(table) || writes.has(table)) sources.delete(param);
+  }
+  return { sources, writes, escaped };
 }
 
 // A follower at 5 + i * 0.2 stays put after a cut, but ">" + i * 0.2 moves.
 // Only the selected tween needs a concrete time.
 function numericPositionChecker(ast: AstNode) {
-  const { sources, writes } = collectPositionSources(ast);
+  const { sources, writes, escaped } = collectPositionSources(ast);
   const pending = new Set<PositionSource>();
   const checked = new Map<AstNode, boolean>();
 
@@ -2005,7 +2041,7 @@ function numericPositionChecker(ast: AstNode) {
       case "MemberExpression": {
         const ref = node.type === "Identifier" ? node : node.object;
         const binding = bindingOf(ref, path);
-        if (!binding) return false;
+        if (!binding || (node !== ref && escaped.has(binding.node))) return false;
         for (const write of writes.get(binding.node) ?? []) pending.add(write);
         const values = sources.get(binding.node);
         if (!values) return false;
@@ -2211,7 +2247,14 @@ export function splitAnimationsInScript(
 
     // Anchor the new half beside the original. The last tween in source
     // order might be inside a helper that runs more than once.
-    const current = result === script ? parsed : parseGsapAst(result);
+    let current = parsed;
+    if (result !== script) {
+      try {
+        current = parseGsapAst(result);
+      } catch {
+        return { script, skippedSelectors: [...skippedSelectors, originalSelector] };
+      }
+    }
     const target = current.located.find((entry) => entry.id === anim.id);
     if (!target || target.animation.hasUnresolvedKeyframes) continue;
     applyUpdatesToCall(target.call, { duration: opts.splitTime - pos, properties: midProps });
@@ -2225,7 +2268,13 @@ export function splitAnimationsInScript(
       ease: anim.ease,
       extras: anim.extras,
     });
-    insertAfterAnchor(current, parseScript(secondHalf).program.body[0], target.call);
+    const next = parseScript(secondHalf).program.body[0];
+    const statement = findStatementPath(target.call.path);
+    if (!statement) return { script, skippedSelectors: [...skippedSelectors, originalSelector] };
+    // Reprint the first statement with its terminator, even in a one-line block.
+    const first = { ...statement.node };
+    if (Array.isArray(statement.parentPath.value)) statement.replace(first, next);
+    else statement.replace({ type: "BlockStatement", body: [first, next] });
     result = recast.print(current.ast).code;
 
     for (const [k, v] of Object.entries(midProps)) {
@@ -2237,6 +2286,12 @@ export function splitAnimationsInScript(
     result = insertInheritedStateSet(result, newSelector, newElementStart, inheritedProps);
   }
 
+  // Never return a partial edit if printing joined two statements.
+  try {
+    babelParse(result, { sourceType: "script" });
+  } catch {
+    return { script, skippedSelectors: [...skippedSelectors, originalSelector] };
+  }
   return { script: result, skippedSelectors };
 }
 

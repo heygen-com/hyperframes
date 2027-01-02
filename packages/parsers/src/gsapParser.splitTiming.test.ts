@@ -111,6 +111,78 @@ describe("Recast Razor timing", () => {
     expectSkipped('const times = [{ at: 5 }, { at: ">" }];', spanning, each);
   });
 
+  it.each([
+    `if (show) ${spanning}`,
+    `for (let i = 0; i < 1; i++) ${spanning}`,
+    `if (show) { ${spanning.slice(0, -1)} }`,
+    spanning.slice(0, -1),
+  ])("prints a valid split inside the original control flow: %s", (statement) => {
+    const later = 'tl.to("#caption", { opacity: 1, duration: 1 }, 5);';
+    const script = [timeline, statement, later].join("\n");
+    const result = splitAnimationsInScript(script, options);
+    expect(result.skippedSelectors).toEqual([]);
+    const animations = parseGsapScript(result.script).animations;
+    expect(animations).toContainEqual(
+      expect.objectContaining({ targetSelector: "#right", method: "set", resolvedStart: 2 }),
+    );
+    expect(animations).toContainEqual(
+      expect.objectContaining({ targetSelector: "#right", method: "fromTo", duration: 2 }),
+    );
+    expect(result.script).toContain(later);
+  });
+
+  it.each([
+    'const alias = cfg; alias.at = "<";',
+    'function change(o) { o.at = "<"; } change(cfg);',
+    'Object.assign(cfg, { at: "<" });',
+  ])("protects a timing object that can be changed elsewhere: %s", (mutation) => {
+    expectSkipped(
+      spanning,
+      "const cfg = { at: 5 };",
+      mutation,
+      'tl.set("#caption", { x: 10 }, cfg.at);',
+    );
+  });
+
+  it.each(["fill", "unshift"])("protects a timing array changed with %s", (method) => {
+    expectSkipped(
+      spanning,
+      "const times = [5];",
+      `times.${method}("<");`,
+      'tl.set("#caption", { x: 10 }, times[0]);',
+    );
+  });
+
+  it.each([
+    'times.push({ at: ">" });',
+    'const alias = times; alias[0].at = ">";',
+    'times[0].at = ">";',
+  ])("checks the source of an iterated timing table: %s", (mutation) => {
+    expectSkipped(
+      spanning,
+      "const times = [{ at: 5 }];",
+      mutation,
+      'times.forEach(t => tl.set("#caption", { x: 10 }, t.at));',
+    );
+  });
+
+  it("inserts the hold outside an unrelated conditional on an external timeline", () => {
+    const script = ['if (show) tl.set("#caption", { x: 10 }, 5);', spanning].join("\n");
+    const result = splitAnimationsInScript(script, options);
+    expect(result.skippedSelectors).toEqual([]);
+    expect(result.script.trimStart()).toMatch(/^tl[.]set[(]"#right"/);
+    expect(result.script).toContain('if (show) tl.set("#caption"');
+  });
+
+  it("does not infer helper argument types from direct calls alone", () => {
+    expectSkipped(
+      spanning,
+      'function place(at) { tl.set("#caption", { x: 10 }, at); }',
+      "place(5);",
+      '["<"].forEach(place);',
+    );
+  });
+
   it("still needs the exact start of the tween being cut", () => {
     expectSkipped('tl.to("#hero", { x: 120, duration: 4 }, 5 + i * 0.2);');
   });
