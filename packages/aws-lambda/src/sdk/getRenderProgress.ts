@@ -318,6 +318,17 @@ function summarizeHistory(
   //   - identify when the Assemble state finished (StateExited.Assemble)
   //     without relying on the inner Lambda payload's `Action` field.
   let currentLambdaState: string | null = null;
+  const eventsById = new Map(events.map((ev) => [ev.id, ev]));
+  const billFailedAttempt = (failure: HistoryEvent, error: string | undefined) => {
+    const billedDurationMs = failedAttemptMs(eventsById, failure, error);
+    if (billedDurationMs === null) return;
+    lambdaInvocations.push({
+      billedDurationMs,
+      memorySizeMb: memoryMb,
+      estimated: true,
+      architecture: stateArchitecture(currentLambdaState, videoArchitecture),
+    });
+  };
 
   for (const ev of events) {
     switch (ev.type) {
@@ -410,6 +421,7 @@ function summarizeHistory(
           error: ev.taskFailedEventDetails?.error ?? "UNKNOWN",
           cause: ev.taskFailedEventDetails?.cause ?? "",
         });
+        billFailedAttempt(ev, ev.taskFailedEventDetails?.error);
         break;
       case "LambdaFunctionFailed":
         errors.push({
@@ -417,6 +429,7 @@ function summarizeHistory(
           error: ev.lambdaFunctionFailedEventDetails?.error ?? "UNKNOWN",
           cause: ev.lambdaFunctionFailedEventDetails?.cause ?? "",
         });
+        billFailedAttempt(ev, ev.lambdaFunctionFailedEventDetails?.error);
         break;
       case "ExecutionFailed":
         errors.push({
@@ -454,6 +467,24 @@ function summarizeHistory(
     outputFile,
     errors,
   };
+}
+
+const LAMBDA_THROTTLED = "Lambda.TooManyRequestsException";
+
+/**
+ * Lambda bills a failed or timed-out attempt, but its event carries no handler result, so the time
+ * since its own start event stands in. `null` when the function never ran.
+ */
+function failedAttemptMs(
+  eventsById: Map<number | undefined, HistoryEvent>,
+  failure: HistoryEvent,
+  error: string | undefined,
+): number | null {
+  if (error === LAMBDA_THROTTLED) return null;
+  const start = eventsById.get(failure.previousEventId);
+  if (start?.type !== "TaskStarted" && start?.type !== "LambdaFunctionStarted") return null;
+  if (!start.timestamp || !failure.timestamp) return null;
+  return Math.max(0, failure.timestamp.getTime() - start.timestamp.getTime());
 }
 
 function parseJson(s: string | undefined): unknown {

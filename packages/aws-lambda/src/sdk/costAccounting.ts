@@ -25,11 +25,11 @@ const SFN_USD_PER_TRANSITION = 0.000025;
 
 /** Raw history event subset the cost calc cares about. Caller filters from `getExecutionHistory`. */
 export interface BilledLambdaInvocation {
-  /** Millis of Lambda billed duration. Carried on `TaskSucceeded`/`TaskFailed` events. */
+  /** Millis the handler reported, or a failed attempt's time from start to failure. */
   billedDurationMs: number;
   /** Memory size in MB the function was configured with at invocation time. */
   memorySizeMb: number;
-  /** `true` if the event payload did NOT carry a billed duration and we fell back to `Duration` or a constant. */
+  /** `true` when the handler reported no duration, as for a failed attempt. */
   estimated: boolean;
   /** Architecture of the invoked function; x86_64 when omitted. */
   architecture?: LambdaArchitecture;

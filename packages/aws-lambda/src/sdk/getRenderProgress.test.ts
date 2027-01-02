@@ -153,6 +153,37 @@ function taskFailed(error: string, cause: string): HistoryEvent {
   } as HistoryEvent;
 }
 
+type AttemptOutcome = { ms: number } & ({ payload: object } | { error: string });
+
+// One attempt with the ids and times Step Functions gives it: scheduled, started, then its outcome.
+function attempt(
+  firstId: number,
+  startMs: number,
+  outcome: AttemptOutcome,
+): [scheduled: HistoryEvent, started: HistoryEvent, last: HistoryEvent] {
+  const last =
+    "payload" in outcome
+      ? taskSucceeded(outcome.payload)
+      : taskFailed(outcome.error, "attempt failed");
+  const at = (ev: HistoryEvent, id: number, ms: number): HistoryEvent => ({
+    ...ev,
+    id,
+    previousEventId: id - 1,
+    timestamp: new Date(ms),
+  });
+  const started: HistoryEvent = {
+    ...taskScheduled(),
+    type: "TaskStarted",
+    taskScheduledEventDetails: undefined,
+    taskStartedEventDetails: { resource: "invoke", resourceType: "lambda" },
+  };
+  return [
+    at(taskScheduled(), firstId, startMs),
+    at(started, firstId + 1, startMs),
+    at(last, firstId + 2, startMs + outcome.ms),
+  ];
+}
+
 describe("getRenderProgress", () => {
   it("reports 0 progress before Plan completes", async () => {
     const sfn = new FakeSFN();
@@ -715,6 +746,116 @@ describe("getRenderProgress", () => {
     expect(p.status).toBe("RUNNING");
     expect(targets).toHaveLength(5);
   }, 20_000);
+
+  describe("failed attempts", () => {
+    const TIMEOUT_MS = 900_000;
+    const timedOut: AttemptOutcome = { ms: TIMEOUT_MS, error: "Sandbox.Timedout" };
+    const lambdaUsd = (...invocations: [ms: number, architecture?: "arm64"][]) =>
+      computeRenderCost(
+        invocations.map(([billedDurationMs, architecture]) => ({
+          billedDurationMs,
+          memorySizeMb: 10240,
+          estimated: false,
+          architecture,
+        })),
+        0,
+      ).breakdown.lambdaUsd;
+    const progressOf = (sfn: FakeSFN) =>
+      getRenderProgress({
+        executionArn: "arn:x",
+        videoArchitecture: "arm64",
+        sfn: sfn as unknown as SFNClient,
+      });
+
+    it("bills a timed-out attempt and the retry that succeeded", async () => {
+      const sfn = new FakeSFN();
+      sfn.historyPages = [
+        [
+          stateEntered("Assemble"),
+          ...attempt(2, 0, timedOut),
+          ...attempt(5, 902_000, { ms: 61_000, payload: { DurationMs: 60_000 } }),
+        ],
+      ];
+      const { costs } = await progressOf(sfn);
+      expect(costs.breakdown.lambdaUsd).toBe(lambdaUsd([TIMEOUT_MS], [60_000]));
+      expect(costs.breakdown.lambdaUsd).toBe(0.16);
+      expect(costs.breakdown.estimated).toBe(true);
+    });
+
+    it("bills every attempt of a failed chunk at the video function's architecture", async () => {
+      const mapRunArn = "arn:map-run";
+      const sfn = new FakeSFN();
+      sfn.historyPages = [
+        [
+          {
+            type: "MapRunStarted",
+            id: 1,
+            timestamp: new Date(0),
+            mapRunStartedEventDetails: { mapRunArn },
+          },
+        ],
+      ];
+      sfn.mapRunCounts[mapRunArn] = { total: 1, failed: 1 };
+      const attempts = [0, 1, 2, 3, 4].flatMap((n) => attempt(2 + 3 * n, n * 910_000, timedOut));
+      sfn.mapRunChildren[mapRunArn] = {
+        "child-0": { status: "FAILED", history: [stateEntered("RenderChunkV2"), ...attempts] },
+      };
+      const { costs, errors } = await progressOf(sfn);
+      expect(errors).toHaveLength(5);
+      expect(costs.breakdown.lambdaUsd).toBe(
+        lambdaUsd(...Array.from({ length: 5 }, (): [number, "arm64"] => [TIMEOUT_MS, "arm64"])),
+      );
+    });
+
+    it("times each attempt from its own start when chunks of an inline Map overlap", async () => {
+      const [, aStarted, aFailed] = attempt(1, 0, { ms: 50_000, error: "Error" });
+      const [, bStarted, bFailed] = attempt(2, 40_000, { ms: 30_000, error: "Error" });
+      const sfn = new FakeSFN();
+      sfn.historyPages = [
+        [
+          stateEntered("RenderChunk"),
+          { ...aStarted, id: 2 },
+          { ...bStarted, id: 3 },
+          { ...aFailed, id: 4, previousEventId: 2 },
+          { ...bFailed, id: 5, previousEventId: 3 },
+        ],
+      ];
+      const { costs } = await progressOf(sfn);
+      expect(costs.breakdown.lambdaUsd).toBe(lambdaUsd([50_000, "arm64"], [30_000, "arm64"]));
+    });
+
+    it("bills a failed attempt of the raw Lambda integration", async () => {
+      const [, started, failed] = attempt(2, 0, { ms: 20_000, error: "Error" });
+      const sfn = new FakeSFN();
+      sfn.historyPages = [
+        [
+          stateEntered("Assemble"),
+          { ...started, type: "LambdaFunctionStarted" },
+          {
+            ...failed,
+            type: "LambdaFunctionFailed",
+            lambdaFunctionFailedEventDetails: { error: "Error", cause: "attempt failed" },
+          },
+        ],
+      ];
+      const { costs } = await progressOf(sfn);
+      expect(costs.breakdown.lambdaUsd).toBe(lambdaUsd([20_000]));
+    });
+
+    it("does not bill a throttled attempt, which never ran", async () => {
+      const sfn = new FakeSFN();
+      sfn.historyPages = [
+        [
+          stateEntered("Assemble"),
+          ...attempt(2, 0, { ms: 30_000, error: "Lambda.TooManyRequestsException" }),
+        ],
+      ];
+      const { costs, errors } = await progressOf(sfn);
+      expect(errors).toHaveLength(1);
+      expect(costs.breakdown.lambdaUsd).toBe(0);
+      expect(costs.breakdown.estimated).toBe(false);
+    });
+  });
 
   it("requires executionArn", async () => {
     await expect(getRenderProgress({ executionArn: "" })).rejects.toThrow(/executionArn/);
