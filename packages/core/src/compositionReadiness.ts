@@ -1,4 +1,4 @@
-import { isIOS, browserReadyState, pageReadyState } from "./runtime/mediaClock.js";
+import { isIOS, pageReadyState, waitingForIOSPlay } from "./runtime/mediaClock.js";
 import { createRuntimeStartTimeResolver } from "./runtime/startResolver.js";
 import { isRuntimeElementVisibleAt } from "./runtime/timeline.js";
 import type { RuntimeTimelineLike } from "./runtime/types.js";
@@ -37,16 +37,10 @@ interface MediaReadinessOptions extends CompositionReadinessOptions {
 
 // HTMLMediaElement's own constants as literals: not every DOM implementation
 // defines the named statics (happy-dom leaves them undefined).
-const HAVE_METADATA = 1;
 const HAVE_FUTURE_DATA = 3;
-const NETWORK_IDLE = 1;
 
-/** iOS loads a clip only to its metadata until the first play, and a seek asked for before that does not land: once
- * loading stops there, only the timeout would end the wait. */
 function isMediaPending(el: HTMLMediaElement): boolean {
-  const stopped =
-    el.paused && browserReadyState(el) >= HAVE_METADATA && el.networkState === NETWORK_IDLE;
-  if (stopped && isIOS()) return false;
+  if (waitingForIOSPlay(el)) return false;
   return el.seeking || pageReadyState(el) < HAVE_FUTURE_DATA;
 }
 

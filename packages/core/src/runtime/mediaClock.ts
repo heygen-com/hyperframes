@@ -42,6 +42,18 @@ export const pageReadyState = (el: Pick<HTMLMediaElement, "readyState">): number
 export const browserReadyState = (el: Pick<HTMLMediaElement, "readyState">): number =>
   readyStateBeforeThePageRedefinesIt?.call(el) ?? el.readyState;
 
+const HAVE_METADATA = 1;
+const NETWORK_IDLE = 1;
+
+export function waitingForIOSPlay(el: HTMLMediaElement): boolean {
+  return (
+    el.paused &&
+    browserReadyState(el) >= HAVE_METADATA &&
+    el.networkState === NETWORK_IDLE &&
+    isIOS()
+  );
+}
+
 export function freezesIfSoughtBeforeFirstPicture(el: HTMLMediaElement): boolean {
   return el.tagName === "VIDEO" && startsSoundOnlyInsideATap() && browserReadyState(el) < 2;
 }
