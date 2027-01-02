@@ -28,6 +28,7 @@ import { HtmlReadUnlikeBrowserError, parseHTML } from "@hyperframes/parsers/link
 import { idsToUnlink, linkedPartnerIds } from "./linkedTiming.js";
 import {
   createClipTimingResolver,
+  resolveReferenceIdTarget,
   resolveScoped,
   scopedIdForElement,
   escapeHfId,
@@ -70,6 +71,7 @@ import {
 import { upsertCssRule } from "./cssWriter.js";
 import { hfIdsOf, mintHfId, EXCLUDED_TAGS, isNonContentElement } from "@hyperframes/core/hf-ids";
 import { EDIT_BASE_X_ATTR, EDIT_BASE_Y_ATTR } from "@hyperframes/core/runtime/position-edits";
+import { dependentClipEnds } from "@hyperframes/parsers/reference-resolver";
 import {
   readClipTiming,
   writeClipTiming,
@@ -614,6 +616,21 @@ function handleSetText(parsed: ParsedDocument, ids: HfId[], value: string): Muta
   return result;
 }
 
+function replaceAssetId(
+  parsed: ParsedDocument,
+  el: Element,
+  id: HfId,
+  value: string,
+  result: MutationResult,
+) {
+  const replacementId = replacementTimelineAssetId(parsed.document, el, value);
+  if (replacementId === null) return;
+  const patch = scalarChange(attrPath(id, "id"), el.getAttribute("id"), replacementId);
+  el.setAttribute("id", replacementId);
+  result.forward.push(patch.forward);
+  result.inverse.push(patch.inverse);
+}
+
 function handleSetAttribute(
   parsed: ParsedDocument,
   ids: HfId[],
@@ -628,14 +645,14 @@ function handleSetAttribute(
     const oldValue = el.getAttribute(name);
     const path = attrPath(id, name);
     if (value !== null) {
-      const replacementId =
-        name === "src" ? replacementTimelineAssetId(parsed.document, el, value) : null;
-      if (replacementId !== null) {
-        const idPatch = scalarChange(attrPath(id, "id"), el.getAttribute("id"), replacementId);
-        el.setAttribute("id", replacementId);
-        result.forward.push(idPatch.forward);
-        result.inverse.push(idPatch.inverse);
+      if (name === "data-duration" && el.hasAttribute("data-end")) {
+        // A panel field edits one element. A timeline trim also retimes linked clips and tweens.
+        const change = handleSetTiming(parsed, [id], { duration: Number(value) }, "attribute");
+        result.forward.push(...change.forward);
+        result.inverse.push(...change.inverse);
+        continue;
       }
+      if (name === "src") replaceAssetId(parsed, el, id, value, result);
       el.setAttribute(name, value);
       const p = scalarChange(path, oldValue, value);
       result.forward.push(p.forward);
@@ -647,7 +664,26 @@ function handleSetAttribute(
       result.inverse.push(p.inverse);
     }
   }
-  return result;
+  return name === "data-duration" ? updateAnchoredClips(parsed, ids, result) : result;
+}
+
+function updateAnchoredClips(
+  parsed: ParsedDocument,
+  ids: HfId[],
+  result: MutationResult,
+): MutationResult {
+  if (!querySelectorAllDeep(parsed.document, "[data-end][data-duration]").length) return result;
+  const anchors = ids.flatMap((id) => resolveEditable(parsed.document, id) ?? []);
+  const affected = dependentClipEnds(
+    parsed.document,
+    anchors,
+    querySelectorAllDeep(parsed.document, "[data-start]"),
+    resolveReferenceIdTarget,
+  );
+  const dependents = affected.flatMap((el) => scopedIdForElement(el) ?? []);
+  return dependents.length
+    ? concatResults(result, handleSetTiming(parsed, dependents, {}, "attribute"))
+    : result;
 }
 
 function clipSelectors(el: Element, id: HfId): string[] {
@@ -718,7 +754,7 @@ function handleSetTiming(
   parsed: ParsedDocument,
   ids: HfId[],
   timing: { start?: number; duration?: number; trackIndex?: number },
-  timingBefore: Map<Element, ClipTiming>,
+  timingBefore: Map<Element, ClipTiming> | "attribute",
 ): MutationResult {
   const result: MutationResult = { forward: [], inverse: [] };
 
@@ -728,7 +764,7 @@ function handleSetTiming(
   for (const id of ids) {
     const el = resolveEditable(parsed.document, id);
     if (!el) continue;
-    const edit = scripts.of(el);
+    const edit = timingBefore === "attribute" ? null : scripts.of(el);
 
     const beforeAttributes = {
       start: el.getAttribute("data-start"),
@@ -737,9 +773,14 @@ function handleSetTiming(
       trackIndex: el.getAttribute("data-track-index"),
       layer: el.getAttribute("data-layer"),
     };
-    const oldTiming = timingBefore.get(el) ?? readClipTiming(el);
+    const oldTiming =
+      timingBefore === "attribute"
+        ? readClipTiming(el)
+        : (timingBefore.get(el) ?? readClipTiming(el));
 
-    writeClipTiming(el, timing);
+    writeClipTiming(el, timing, () =>
+      beforeAttributes.end != null && timing.start !== undefined ? oldTiming.duration : null,
+    );
     const afterAttributes = {
       start: el.getAttribute("data-start"),
       duration: el.getAttribute("data-duration"),
@@ -810,7 +851,10 @@ function handleSetTiming(
 
   scripts.flush(result);
 
-  return result;
+  return timingBefore !== "attribute" &&
+    (timing.start !== undefined || timing.duration !== undefined)
+    ? updateAnchoredClips(parsed, ids, result)
+    : result;
 }
 
 function handleSetHold(

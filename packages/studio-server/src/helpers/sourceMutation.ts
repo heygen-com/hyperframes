@@ -14,7 +14,11 @@ import {
   hfIdsOf,
   mintHfId,
 } from "@hyperframes/parsers/hf-ids";
-import { writeClipTiming } from "@hyperframes/core/composition-contract";
+import { setClipAttribute, writeClipTiming } from "@hyperframes/core/composition-contract";
+import {
+  resolveReferencedDuration,
+  updateAnchoredClips,
+} from "@hyperframes/parsers/reference-resolver";
 import { relinkSplitHalves } from "@hyperframes/core/media-link";
 import {
   applySplit,
@@ -469,7 +473,12 @@ export function patchElementInHtml(
           const fullAttr = op.property.startsWith("data-") ? op.property : `data-${op.property}`;
           if (op.value != null) {
             if (!isSafeAttributeValue(fullAttr, op.value)) break;
-            opTarget.setAttribute(fullAttr, op.value);
+            setClipAttribute(opTarget, fullAttr, op.value, () =>
+              resolveReferencedDuration(document, opTarget, new Map(), new Set()),
+            );
+            if (fullAttr === "data-start" || fullAttr === "data-duration") {
+              updateAnchoredClips(document, [opTarget]);
+            }
           } else {
             opTarget.removeAttribute(fullAttr);
           }

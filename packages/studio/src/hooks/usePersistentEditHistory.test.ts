@@ -30,6 +30,7 @@ import {
 } from "../utils/studioPendingEdits";
 import { trackStudioEvent } from "../utils/studioTelemetry";
 import { usePersistentEditHistory } from "./usePersistentEditHistory";
+import { applyTimelineMoveAttributes, persistTimelineEdit } from "./timelineEditingHelpers";
 
 vi.mock("../utils/studioTelemetry", () => ({ trackStudioEvent: vi.fn() }));
 
@@ -72,10 +73,9 @@ async function render(dir: string, adapter: Partial<StudioApiAdapter>) {
   return { dir, hook: () => hook, file, save, readFile };
 }
 
-/** The hook over the real history routes and engine, on a project whose index.html reads "A". */
-async function studio({ withHistory = true, isHeldElsewhere = () => false } = {}) {
+async function studio({ withHistory = true, isHeldElsewhere = () => false, initial = "A" } = {}) {
   const dir = tempDir("hf-studio-history-");
-  writeFileSync(join(dir, "index.html"), "A");
+  writeFileSync(join(dir, "index.html"), initial);
   const history = await openProjectHistory({
     projectDir: dir,
     historyRoot: tempDir("hf-studio-history-root-"),
@@ -105,6 +105,28 @@ async function idleStudio() {
   };
   return { options, kept, startHost };
 }
+
+it("undo restores the exact authored end and spacing after a timeline move", async () => {
+  const original = `<audio id='voice' data-start="0"  data-duration="5" data-end='5'></audio>`;
+  const { hook, file, save, readFile } = await studio({ initial: original });
+  await act(() =>
+    persistTimelineEdit({
+      projectId: "demo",
+      element: { id: "voice", domId: "voice", tag: "audio", start: 0, duration: 5, track: 0 },
+      activeCompPath: "index.html",
+      label: "Move voice",
+      buildPatches: (html, target) => applyTimelineMoveAttributes(html, target, 6, 5),
+      writeProjectFile: async (_, html) => save(html),
+      recordEdit: hook().recordEdit,
+      pendingTimelineEditPathRef: { current: new Set<string>() },
+      editIds: [crypto.randomUUID()],
+    }),
+  );
+  expect(file()).not.toContain("data-end=");
+  await vi.waitFor(() => expect(hook().undoLabel).toBe("Move voice"));
+  await act(() => hook().undo({ readFile }));
+  expect(file()).toBe(original);
+});
 
 it("an edit Studio saved is undone and redone by the project's history, with the preview's before and after", async () => {
   const { hook, file, save, readFile } = await studio();

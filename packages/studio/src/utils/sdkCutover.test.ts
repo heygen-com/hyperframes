@@ -4,6 +4,7 @@ import {
   sdkCutoverPersist,
   sdkDeletePersist,
   sdkTimingPersist,
+  sdkTimingBatchPersist,
   sdkGsapTweenPersist,
   sdkGsapKeyframePersist,
   cutoverCommittedOrThrow,
@@ -1420,12 +1421,85 @@ describe("sdkGsapKeyframePersist", () => {
   });
 });
 
-describe("sdkCutoverPersist — GSAP script preservation (integration)", () => {
+describe("sdkCutoverPersist (integration)", () => {
   const makeDeps = () => ({
     editHistory: { recordEdit: vi.fn().mockResolvedValue(undefined) },
     writeProjectFile: vi.fn().mockResolvedValue(undefined),
     reloadPreview: vi.fn(),
     ...candidateTestDeps(),
+  });
+
+  it.each([true, false])(
+    "keeps a group move independent of anchor order (anchor first %s)",
+    async (anchorFirst) => {
+      const html =
+        '<div id="intro" data-hf-id="hf-i" data-start="0" data-duration="1"></div>' +
+        '<audio data-hf-id="hf-a" data-start="intro" data-end="6"></audio>';
+      const comp = await openComposition(html, { persist: createMemoryAdapter() });
+      const deps = makeDeps();
+      const changes = [
+        { hfId: "hf-i", timingUpdate: { start: 2 } },
+        { hfId: "hf-a", timingUpdate: { start: 3 } },
+      ];
+      const result = await sdkTimingBatchPersist(
+        anchorFirst ? changes : changes.reverse(),
+        "/comp.html",
+        comp,
+        deps,
+      );
+      expect(result.status).toBe("committed");
+      const saved = vi.mocked(deps.writeProjectFile).mock.calls[0]![1] as string;
+      expect(saved).toContain('data-duration="5"');
+      expect(saved).not.toContain("data-end=");
+      comp.dispose();
+    },
+  );
+
+  it("discards the derived end across a chain of reference starts on an SDK move", async () => {
+    const html =
+      '<div id="intro" data-hf-id="hf-i" data-start="0" data-duration="1"></div>' +
+      '<div id="bridge" data-hf-id="hf-b" data-start="intro" data-duration="2"></div>' +
+      '<audio data-hf-id="hf-a" data-start="bridge + 1" data-duration="5" data-end="9"></audio>';
+    const comp = await openComposition(html, { persist: createMemoryAdapter() });
+    comp.setTiming("hf-i", { start: 2 });
+    expect(comp.serialize()).not.toContain("data-end=");
+    expect(comp.serialize()).toContain('data-start="bridge + 1"');
+    comp.dispose();
+  });
+
+  it("keeps the resolved duration when moving a clip beyond its reference end", async () => {
+    const html =
+      '<div id="intro" data-hf-id="hf-i" data-start="0" data-duration="1"></div>' +
+      '<audio data-hf-id="hf-a" data-start="intro" data-end="6"></audio>';
+    const comp = await openComposition(html, { persist: createMemoryAdapter() });
+    comp.setTiming("hf-a", { start: 7 });
+    const saved = comp.serialize();
+    expect(saved).toContain('data-start="7"');
+    expect(saved).toContain('data-duration="5"');
+    expect(saved).not.toContain("data-end=");
+    comp.dispose();
+  });
+
+  it("updates only the selected duration on a linked clip with an explicit end", async () => {
+    const html =
+      '<video data-hf-id="hf-a" data-link="pair" data-start="0" data-duration="10" data-end="10"></video>' +
+      '<audio data-hf-id="hf-b" data-link="pair" data-start="0" data-duration="10"></audio>';
+    const comp = await openComposition(html, { persist: createMemoryAdapter() });
+    const deps = makeDeps();
+    const result = await sdkCutoverPersist(
+      { hfId: "hf-a" } as never,
+      [attrOp("duration", "6.00")],
+      html,
+      "/comp.html",
+      comp,
+      deps,
+    );
+    expect(result.status).toBe("committed");
+    const saved = vi.mocked(deps.writeProjectFile).mock.calls[0]![1] as string;
+    expect(saved).toContain('data-duration="6"');
+    expect(saved).toContain('data-duration="10"');
+    expect(saved).not.toContain("data-end=");
+    comp.dispose();
   });
 
   it("preserves GSAP <script> block and data-position-mode through setStyle dispatch", async () => {

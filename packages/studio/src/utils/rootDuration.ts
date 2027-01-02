@@ -1,4 +1,6 @@
+import { writeClipTiming } from "@hyperframes/core/composition-contract";
 import { formatTimelineAttributeNumber } from "../player/components/timelineEditing";
+import { tagWriter } from "./sourcePatcher";
 
 /**
  * Matches the opening tag of the ROOT composition element — the first tag that
@@ -43,8 +45,7 @@ export function rootCompositionDurationOf(doc: Document): number | null {
 }
 
 /**
- * Rewrite the ROOT composition's `data-duration` value, preserving the rest of
- * the document byte-for-byte.
+ * Rewrite the ROOT composition's duration and discard its previous derived end.
  *
  * We deliberately do NOT re-serialize the parsed Document: a DOMParser round-trip
  * injects `<html>/<head>/<body>`, forces double quotes, self-closes void
@@ -64,8 +65,10 @@ export function patchRootCompositionDuration(source: string, newValue: string): 
     (_full, prefix: string, quote: string) => `${prefix}${quote}${newValue}${quote}`,
   );
   if (patchedTag === rootTag[0]) return source;
+  const tag = tagWriter(patchedTag);
+  if (tag.getAttribute("data-end") != null) writeClipTiming(tag, {});
   return (
-    source.slice(0, rootTag.index) + patchedTag + source.slice(rootTag.index + rootTag[0].length)
+    source.slice(0, rootTag.index) + tag.source() + source.slice(rootTag.index + rootTag[0].length)
   );
 }
 
