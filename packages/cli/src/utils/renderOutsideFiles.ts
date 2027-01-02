@@ -1,5 +1,7 @@
 import { terminalText } from "@hyperframes/core/terminal-text";
 import { c } from "../ui/colors.js";
+import { errorBox } from "../ui/format.js";
+import { failCommand } from "./commandResult.js";
 import { addOwnProject, isOwnProject, ownProjectsFile } from "./ownProjects.js";
 import { outsideAssetsAllowed } from "./receivedRender.js";
 
@@ -33,4 +35,18 @@ export function outsideAssetsAllowedOrWarn(
       ownProjectsOnly: !includeOutsideFiles,
     },
   );
+}
+
+/** Shared --strict-media gate for local, batch, and Docker renders. */
+export function failOnLeftOutMedia(
+  leftOut: readonly string[],
+  strictMedia: boolean | undefined,
+): void {
+  if (strictMedia !== true || leftOut.length === 0) return;
+  errorBox(
+    "Render left out referenced media",
+    leftOut.join("\n"),
+    "Run with --include-outside-files to bring those files into the render, or move them into the project.",
+  );
+  failCommand(1, undefined, "left_out_media");
 }

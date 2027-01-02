@@ -2898,6 +2898,8 @@ describe("dockerRenderOptions", () => {
     expect(dockerRenderOptions({ ...options, refuseOutsideFiles: false }).refuseOutsideFiles).toBe(
       true,
     );
+    expect(dockerRenderOptions(options).strictMedia).toBeUndefined();
+    expect(dockerRenderOptions({ ...options, strictMedia: true }).strictMedia).toBe(true);
   });
 });
 
@@ -3007,6 +3009,26 @@ describe("render --strict-media", () => {
       expect(lenient.thrown).toBeUndefined();
       expect(lenient.warn).toContain("../outside/clip.mp4");
       expect(producerState.createdJobs.length).toBeGreaterThan(before);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  it("fails a Docker render with an outside clip before launching the container", async () => {
+    const { root, projectDir } = setupOutsideClip();
+    try {
+      const strict = await invoke({
+        dir: projectDir,
+        output: join(projectDir, "renders", "out.mp4"),
+        docker: true,
+        "strict-media": true,
+        quiet: true,
+      });
+      expect(strict.thrown).toMatchObject({
+        code: "left_out_media",
+        result: { exitCode: 1 },
+      });
+      expect(strict.err).toContain("../outside/clip.mp4");
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

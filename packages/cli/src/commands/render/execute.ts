@@ -33,7 +33,7 @@ import { applyRenderEnvironment, renderOutputDirectory, type RenderPlan } from "
 import type { RenderOptions, SingleRenderResult } from "../render.js";
 import type { RenderCancellationScope } from "../../utils/renderCancellation.js";
 import { runRenderSetupWorker } from "../../utils/cancellableProcess.js";
-import { outsideAssetsAllowedOrWarn } from "../../utils/renderOutsideFiles.js";
+import { failOnLeftOutMedia, outsideAssetsAllowedOrWarn } from "../../utils/renderOutsideFiles.js";
 
 type RenderExecutor = (
   projectDir: string,
@@ -511,14 +511,7 @@ function outsideAssetsAllowedOnceForEveryRow(plan: RenderPlan): boolean {
     plan.includeOutsideScripts,
     (line) => leftOutMedia.push(line),
   );
-  if (plan.strictMedia && leftOutMedia.length > 0) {
-    errorBox(
-      "Render left out referenced media",
-      leftOutMedia.join("\n"),
-      "Run with --include-outside-files to bring those files into the render, or move them into the project.",
-    );
-    failCommand(1, undefined, "left_out_media");
-  }
+  failOnLeftOutMedia(leftOutMedia, plan.strictMedia);
   return allowed;
 }
 
