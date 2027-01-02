@@ -2,6 +2,7 @@
 import { usableCpuCount } from "./systemMemory.js";
 import { isSelfOrAncestorHidden, memberGroupKey, isMemberGroupHidden } from "./mediaHidden.js";
 import { closeSync, existsSync, mkdirSync, openSync, rmSync, writeFileSync } from "fs";
+import { access, constants } from "fs/promises";
 import { renameWithRetry } from "@hyperframes/core/rename-retry";
 import { removeScratch } from "@hyperframes/core/remove-scratch";
 import { join, dirname, isAbsolute, relative } from "path";
@@ -388,6 +389,15 @@ interface ExtractResult {
   durationMs: number;
   error?: string;
   failure?: AudioProcessingFailure;
+}
+
+async function isPermissionDenied(path: string): Promise<boolean> {
+  try {
+    await access(path, constants.R_OK);
+    return false;
+  } catch (error) {
+    return error instanceof Error && "code" in error && error.code === "EACCES";
+  }
 }
 
 // Absolute paths are omitted: boundedDetail redacts them to end-of-line and they name the host.
@@ -1807,6 +1817,20 @@ export async function processCompositionAudio(
               elementId: element.id,
               detail: boundedDetail(
                 missingSourceMessage(element.id, element.src, baseDir, srcPath),
+              ),
+            });
+            return;
+          }
+
+          if (!readInPlace && (await isPermissionDenied(srcPath))) {
+            failures.push({
+              stage: "source",
+              reason: "source_not_found",
+              owner: "user",
+              retryable: false,
+              elementId: element.id,
+              detail: boundedDetail(
+                `Audio element ${element.id} source cannot be opened: permission denied`,
               ),
             });
             return;

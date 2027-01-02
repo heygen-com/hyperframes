@@ -1,5 +1,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 
@@ -307,6 +315,46 @@ describe("processCompositionAudio", () => {
       }),
     ]);
   });
+
+  // Windows has no read bit to clear, and root reads every file.
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "reports an audio file it has no permission to read without running ffmpeg",
+    async () => {
+      const baseDir = mkdtempSync(join(tmpdir(), "hf-audio-denied-"));
+      const workDir = mkdtempSync(join(tmpdir(), "hf-audio-work-"));
+      tempDirs.push(baseDir, workDir);
+      writeFileSync(join(baseDir, "bed.wav"), "audio");
+      chmodSync(join(baseDir, "bed.wav"), 0o000);
+
+      const result = await processCompositionAudio(
+        [
+          {
+            id: "bed",
+            src: "bed.wav",
+            start: 0,
+            end: 2,
+            mediaStart: 0,
+            layer: 0,
+            volume: 1,
+            type: "audio",
+          },
+        ],
+        baseDir,
+        workDir,
+        join(workDir, "out.m4a"),
+        2,
+      );
+
+      expect(result.failures).toEqual([
+        expect.objectContaining({
+          reason: "source_not_found",
+          owner: "user",
+          detail: "Audio element bed source cannot be opened: permission denied",
+        }),
+      ]);
+      expect(runFfmpegMock).not.toHaveBeenCalled();
+    },
+  );
 
   it.each([".git/music.mp3", ".hyperframes/music.mp3", ".claude/music.mp3", "keys/id_rsa"])(
     "never opens the private project file %s as an audio source",
