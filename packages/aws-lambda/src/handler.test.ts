@@ -961,6 +961,7 @@ describe("handler dispatch", () => {
     separateAudio = false,
     workerConcurrency?: number,
     format: "mp4" | "webm" | "mov" = "mp4",
+    encoder: object = {},
   ) {
     const tmpRoot = makeTmpRoot();
     const s3 = new FakeS3Client();
@@ -979,6 +980,7 @@ describe("handler dispatch", () => {
           chunksCarryAudio: !separateAudio && format === "mp4",
           separateAudio,
           format,
+          encoder,
         });
         return publishPlanV2FromExecutionPlan(v1Dir, publisher);
       },
@@ -1070,6 +1072,29 @@ describe("handler dispatch", () => {
     }
   });
 
+  const chunkReads = (s3: FakeS3Client, opsBefore: number) =>
+    s3.ops
+      .slice(opsBefore)
+      .map((operation) => operation.uri)
+      .filter((uri) => uri.includes("/chunks/"));
+
+  it("hands over a chunk that blends a shader transition beside one captured in another mode", async () => {
+    const { s3, assembleMock, assemble } = await planStitched(2, false, undefined, "webm", {
+      useLayeredHdrComposite: true,
+      transitionFrames: [{ startFrame: 40, endFrame: 50 }],
+    });
+    const chunks = [
+      "s3://bucket/renders/f/chunks/0000.webm",
+      "s3://bucket/renders/f/chunks/0001.webm",
+    ];
+    for (const uri of chunks) s3.objects.set(uri, Buffer.from("CHUNK"));
+    await assemble(chunks, null, [
+      { ChunkS3Uri: chunks[0], CaptureMode: "beginframe" },
+      { ChunkS3Uri: chunks[1], CaptureMode: "screenshot" },
+    ]);
+    expect(assembleMock).toHaveBeenCalledTimes(1);
+  });
+
   it("refuses, without reading a chunk, to assemble chunks captured in different modes", async () => {
     const { s3, assembleMock, assemble } = await planStitched(2);
     const opsBefore = s3.ops.length;
@@ -1085,7 +1110,7 @@ describe("handler dispatch", () => {
       name: "MixedCaptureModesError",
     });
     expect(assembleMock).not.toHaveBeenCalled();
-    expect(s3.ops.length).toBe(opsBefore);
+    expect(chunkReads(s3, opsBefore)).toEqual([]);
   });
 
   it("refuses, without reading a chunk, drawelement chunks whose browsers launched in different modes", async () => {
@@ -1111,7 +1136,7 @@ describe("handler dispatch", () => {
       name: "MixedCaptureModesError",
     });
     expect(assembleMock).not.toHaveBeenCalled();
-    expect(s3.ops.length).toBe(opsBefore);
+    expect(chunkReads(s3, opsBefore)).toEqual([]);
   });
 
   it("refuses, without reading a chunk, a current chunk record with an unknown launch mode", async () => {
@@ -1978,6 +2003,7 @@ function makeMinimalV1PlanDir(
     separateAudio?: boolean;
     withDeferredVideo?: boolean;
     format?: string;
+    encoder?: object;
   } = {},
 ): void {
   const chunkCount = options.chunkCount ?? 1;
@@ -2015,6 +2041,7 @@ function makeMinimalV1PlanDir(
     JSON.stringify({
       ...(options.chunksCarryAudio ? { chunksCarryAudio: true } : {}),
       ...(options.separateAudio ? { separateAudio: true } : {}),
+      ...options.encoder,
     }),
   );
   if (withAudio) writeFileSync(join(dir, "audio.m4a"), "AAC");

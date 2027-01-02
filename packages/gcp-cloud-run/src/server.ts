@@ -27,6 +27,7 @@ import {
   assemble,
   assertChunkCount,
   assertChunksShareCaptureMode,
+  blendedChunksOf,
   assertPrefixFitsObjectKeys,
   CHUNK_RECORD_VERSION,
   chunkReceiptUris,
@@ -457,9 +458,6 @@ async function handleAssemble(
   deps?: HandlerDeps,
 ): Promise<AssembleResultBody> {
   const chunkLaunchModes = event.ChunkResults.map((chunk) => chunk.LaunchCaptureMode);
-  assertChunksShareCaptureMode(event.ChunkCaptureModes, event.ChunkGcsUris.length, {
-    launchModes: chunkLaunchModes,
-  });
   const started = Date.now();
   const storage = deps?.storage ?? getStorage();
   const primitive = deps?.primitives?.assemble ?? assemble;
@@ -472,6 +470,10 @@ async function handleAssemble(
       work,
     );
     assertChunkCount(event.ChunkGcsUris.length, manifest.chunkCount);
+    assertChunksShareCaptureMode(event.ChunkCaptureModes, event.ChunkGcsUris.length, {
+      launchModes: chunkLaunchModes,
+      blendedChunks: blendedChunksOf(planDir),
+    });
     const audioPath = resolvePlanAudioPath(planDir);
     const chunkPaths = await downloadChunkObjects(storage, event.ChunkGcsUris, work, event.Format);
     const finalOutput =
