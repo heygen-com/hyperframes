@@ -8,6 +8,7 @@ export interface SceneTemplateLike {
   localName: string;
   id?: string;
   parentElement?: Pick<Element, "closest"> | null;
+  getRootNode?(): Node;
 }
 
 export interface HoldsCompositionRootOptions {

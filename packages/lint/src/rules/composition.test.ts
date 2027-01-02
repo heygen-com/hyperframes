@@ -934,6 +934,14 @@ ${Array.from({ length: 10 }, (_, i) => `    <div class="clip" data-start="${i}" 
       expect(await findings(html)).toEqual([]);
     });
 
+    it("warns when a template scene sits beside a live scene, for the template scene only", async () => {
+      const live = '<div data-composition-id="intro"><p>Intro</p></div>';
+      const found = await findings(scene("<style>.title { color: red; }</style>", live));
+      expect(found).toHaveLength(1);
+      expect(found[0]?.message).toContain("never apply to a scene mounted from a <template>");
+      expect(found[0]?.fixHint).toContain("unless only a live <body> scene uses it");
+    });
+
     it("does not warn without a <template> or outside a sub-composition", async () => {
       const head = "<style>.a { color: red; }</style>";
       expect(

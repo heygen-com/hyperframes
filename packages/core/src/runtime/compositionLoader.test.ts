@@ -114,6 +114,32 @@ describe("loadCompositions external hosts", () => {
     expect(host.textContent).toBe("Credits");
   });
 
+  it.each([
+    ["before", ["intro", "outro"]],
+    ["after", ["intro", "outro"]],
+    ["before", ["intro"]],
+    ["after", ["intro"]],
+  ])("mounts only the live scene when templates come %s it: %j", async (position, ids) => {
+    const host = appendExternalHost("scenes.html", "credits");
+    const live =
+      '<style>b { color: blue }</style><div data-composition-id="credits"><b>Credits</b></div>';
+    const siblings = ids
+      .map(
+        (id) =>
+          `<template id="${id}-template"><style>b { color: red }</style><div data-composition-id="${id}">${id}</div></template>`,
+      )
+      .join("");
+    const body = position === "before" ? siblings + live : live + siblings;
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(`<!doctype html><html><head></head><body>${body}</body></html>`),
+    );
+    const { injectedStyles } = await loadFixture();
+    expect(host.textContent).toBe("Credits");
+    expect(injectedStyles.map((style) => style.textContent)).toEqual([
+      expect.stringContaining("blue"),
+    ]);
+  });
+
   it("plays each scene's own @keyframes when two scenes share a name", async () => {
     for (const id of ["a", "b", "again"]) {
       appendExternalHost(id === "b" ? "b.html" : "a.html", id);

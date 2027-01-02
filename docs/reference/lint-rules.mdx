@@ -262,10 +262,11 @@ The rule conservatively skips custom positioning, fixed-size overrides, scales a
 ### `subcomposition_style_outside_template`
 
 **Warning.** A sub-composition file with a `<template>` has a `<style>`, or a `<link rel="stylesheet">`
-outside `<head>`, that sits outside the template. Mounting keeps only the template's content and the
-stylesheet links in `<head>`, so those styles never apply in preview, snapshot or render.
+outside `<head>`, that sits outside the template. Mounting a template keeps only its content and the
+stylesheet links in `<head>`, so those styles never apply to that scene in preview, snapshot or render.
+They do apply to a scene that sits live in `<body>`.
 
-**Fix:** Move it inside `<template>`, next to the composition root.
+**Fix:** Move it inside `<template>`, next to the composition root, unless only a live `<body>` scene uses it.
 
 ### `template_literal_selector`
 

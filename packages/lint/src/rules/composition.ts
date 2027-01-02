@@ -1623,9 +1623,10 @@ export const compositionRules: Array<(ctx: LintContext) => HyperframeLintFinding
       code: "subcomposition_style_outside_template",
       severity: "warning" as const,
       message:
-        `<${tag.name}> sits outside this sub-composition's <template>. Mounting keeps only the template's ` +
-        "content, so these styles never apply in preview, snapshot or render.",
-      fixHint: "Move it inside <template>, next to the composition root.",
+        `<${tag.name}> sits outside this sub-composition's <template>. Mounting a template keeps only its ` +
+        "content, so these styles never apply to a scene mounted from a <template> in preview, snapshot or render.",
+      fixHint:
+        "Move it inside <template>, next to the composition root, unless only a live <body> scene uses it.",
       snippet: truncateSnippet(tag.raw),
     }));
   },
