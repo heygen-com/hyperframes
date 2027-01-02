@@ -755,10 +755,12 @@ export function buildMotionPathObjectCode(config: {
   waypoints: Array<{ x: number; y: number }>;
   segments: ArcPathSegment[];
   autoRotate: boolean | number;
+  otherSettings?: string[];
 }): string {
   assertMotionPathNumbers(config);
-  const { waypoints, segments, autoRotate } = config;
+  const { waypoints, segments, autoRotate, otherSettings = [] } = config;
   const arSuffix = autoRotateSuffix(autoRotate);
+  const kept = otherSettings.map((setting) => `${setting}, `).join("");
   // GSAP's simple `path` array supports only ONE scalar `curviness` for the whole
   // path, so per-segment curviness can only be expressed in the cubic form (each
   // segment's curviness baked into its control points). Emit cubic when segments
@@ -771,12 +773,12 @@ export function buildMotionPathObjectCode(config: {
   );
   if ((hasExplicitCp || curvinessVaries) && waypoints.length >= 2) {
     const pathStr = buildCubicPathEntries(waypoints, segments).join(", ");
-    return `{ path: [${pathStr}], type: "cubic"${arSuffix} }`;
+    return `{ ${kept}path: [${pathStr}], type: "cubic"${arSuffix} }`;
   }
   const pathEntries = waypoints.map((wp) => `{x: ${wp.x}, y: ${wp.y}}`);
   const curviness = segments[0]?.curviness ?? 1;
   const curvPart = curviness !== 1 ? `, curviness: ${curviness}` : "";
-  return `{ path: [${pathEntries.join(", ")}]${curvPart}${arSuffix} }`;
+  return `{ ${kept}path: [${pathEntries.join(", ")}]${curvPart}${arSuffix} }`;
 }
 
 export const STUDIO_HOLD_MARKER = "hf-hold";

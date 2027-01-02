@@ -2748,7 +2748,7 @@ export function updateArcSegmentInScript(
   const target = locateTween(parsed, animationId);
   if (!target) return script;
 
-  const { call, animation } = target;
+  const { animation } = target;
   if (!animation.arcPath?.enabled) return script;
 
   const segments = [...animation.arcPath.segments];
@@ -2760,23 +2760,14 @@ export function updateArcSegmentInScript(
   const waypoints = extractArcWaypoints(animation);
   if (waypoints.length < 2) return script;
 
-  const motionPathCode = buildMotionPathObjectCode({
-    waypoints,
-    segments,
-    autoRotate: animation.arcPath.autoRotate,
-  });
-
-  const mpProp = findPropertyNode(call.varsArg, "motionPath");
-  if (!mpProp) return script;
-
-  const ms = new MagicString(script);
-  ms.overwrite(mpProp.value.start, mpProp.value.end, motionPathCode);
-  return ms.toString();
+  return writeMotionPathValue(script, target, waypoints, segments, animation.arcPath.autoRotate);
 }
 
 function hasCubicSegments(segments: ArcPathSegment[]): boolean {
   return segments.some((segment) => segment.cp1 != null || segment.cp2 != null);
 }
+
+const REBUILT_MOTION_PATH_KEYS = new Set(["path", "type", "curviness", "autoRotate"]);
 
 function writeMotionPathValue(
   script: string,
@@ -2787,7 +2778,9 @@ function writeMotionPathValue(
 ): string {
   const motionPath = findPropertyNode(target.call.varsArg, "motionPath");
   if (!motionPath) return script;
-  const code = buildMotionPathObjectCode({ waypoints, segments, autoRotate });
+  const isRebuilt = (key: string) => REBUILT_MOTION_PATH_KEYS.has(key);
+  const { entries: otherSettings } = preservedEntries(motionPath.value, script, isRebuilt, {});
+  const code = buildMotionPathObjectCode({ waypoints, segments, autoRotate, otherSettings });
   const ms = new MagicString(script);
   ms.overwrite(motionPath.value.start, motionPath.value.end, code);
   return ms.toString();
