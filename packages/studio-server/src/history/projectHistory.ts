@@ -283,7 +283,7 @@ type Copied =
       readAfterStep?: true;
       /** Save receipts heard by the moment of the read: after hash to the hash it replaced. */
       heardAtRead?: Map<string, string>;
-      seenAtRead: number;
+      seenAtRead: SeenThen;
     }
   | "gone"
   | "changing";
@@ -573,23 +573,33 @@ function chainBackFrom(
 
 const SEEN_PER_PATH = 4096;
 
+/** What had been seen of a file when it was read: how many sightings, and its newest text. */
+type SeenThen = { at: number; newest?: string };
+const SEEN_NOTHING: SeenThen = { at: 0 };
+
 /** Per path, the latest hashes the server itself found or replaced there; a claim's word counts only for these. */
 export class SeenVersions extends Map<string, Map<string, { at: number; cameBack: boolean }>> {
   sightings = 0;
-  private readFrom = Infinity;
+  private then: SeenThen | undefined;
   private readonly newest = new Map<string, string>();
   private heldWhenIdle = new Map<string, string>();
   private isNoNews(path: string, hash: string): boolean {
-    const hashes = this.get(path);
-    const newest = this.newest.get(path) ?? "";
-    if (!hashes?.has(hash)) return false;
-    return newest === hash || (hashes.get(newest)?.at ?? 0) > this.readFrom;
+    const sighting = this.get(path)?.get(hash);
+    if (!sighting) return false;
+    if (this.newest.get(path) === hash) return true;
+    return !!this.then && (sighting.at > this.then.at || this.then.newest === hash);
   }
-  /** Notes what `track` tells as it stood at `sightings`: a save heard since then is newer. */
-  asOf(sightings: number, track: () => void): void {
-    this.readFrom = sightings;
-    track();
-    this.readFrom = Infinity;
+  now(path: string): SeenThen {
+    return { at: this.sightings, newest: this.newest.get(path) };
+  }
+  /** Notes what `track` tells as it stood `then`: a save heard since is newer. */
+  asOf(then: SeenThen, track: () => void): void {
+    this.then = then;
+    try {
+      track();
+    } finally {
+      this.then = undefined;
+    }
   }
   note(path: string, hash: string): void {
     if (this.isNoNews(path, hash)) return;
@@ -930,8 +940,10 @@ class Engine {
   }
 
   trackLogged(path: string, hash: string, cached: Tracked | undefined): void {
-    if (cached?.hash !== hash) return void this.tracked.set(path, { hash, stat: "" });
-    this.trackRead(path, hash, cached.stat, cached.read);
+    this.seen.asOf(SEEN_NOTHING, () => {
+      if (cached?.hash !== hash) this.tracked.set(path, { hash, stat: "" });
+      else this.trackRead(path, hash, cached.stat, cached.read);
+    });
   }
 
   trackRead(
@@ -1002,7 +1014,7 @@ class Engine {
     if (!read.heardAtRead?.size && !this.overwritten.get(path)?.has(read.hash)) return read.hash;
     await this.savesWhileOpening;
     if (replaced !== known && !this.blobs.has(replaced)) return read.hash;
-    this.seen.asOf(0, () => this.tracked.set(path, { hash: replaced, stat: "" }));
+    this.seen.asOf(SEEN_NOTHING, () => this.tracked.set(path, { hash: replaced, stat: "" }));
     this.namedSinceLastSweep.add(path);
     this.sweepIn(0);
     return replaced;
@@ -1515,7 +1527,7 @@ class Engine {
     if (!first.referenced && !this.blobs.has(first.hash)) return "changing";
     const start = this.adoptedStart(file.path, first, provenance);
     if (provenance === "no-step") this.startSeen(file, sweptAt, start, first);
-    else this.startUnseen(file.path, start);
+    else this.startUnseen(file.path, start, start === first.hash ? first.seenAtRead : undefined);
     return first;
   }
 
@@ -1534,8 +1546,8 @@ class Engine {
   }
 
   /** A file a step went ahead of starts here; its next sweep takes in whatever stands there now. */
-  startUnseen(path: string, start: string): void {
-    this.tracked.set(path, { hash: start, stat: "" });
+  startUnseen(path: string, start: string, then = SEEN_NOTHING): void {
+    this.seen.asOf(then, () => this.tracked.set(path, { hash: start, stat: "" }));
     this.log.baseline.set(path, start);
     this.oweAdoptionSave();
     this.namedSinceLastSweep.add(path);
@@ -1727,9 +1739,9 @@ class Engine {
       const { size } = await stat(abs);
       let readAfterStep: true | undefined;
       let heardAtRead: Map<string, string> | undefined;
-      let seenAtRead = Infinity;
+      let seenAtRead = this.seen.now(path);
       const noteRead = () => {
-        seenAtRead = this.seen.sightings;
+        seenAtRead = this.seen.now(path);
         readAfterStep = this.wentAhead.has(path) || undefined;
         heardAtRead = new Map(this.overwritten.get(path));
       };

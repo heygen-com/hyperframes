@@ -10,6 +10,7 @@ import {
 } from "../helpers/fileVersion";
 import { agent, createHistoryHarness, you } from "./__fixtures__/projectHistoryHarness";
 
+const logRead = vi.hoisted((): { during?: () => void } => ({}));
 const disk = vi.hoisted(() => ({ full: new Set<string>(), refusals: 0 }));
 vi.mock("./historyLog", async (importOriginal) => {
   const real = await importOriginal<typeof import("./historyLog")>();
@@ -24,6 +25,13 @@ vi.mock("./historyLog", async (importOriginal) => {
       refuseWhenFull(args[0]);
       return real.saveRecord(...args);
     }) satisfies typeof real.saveRecord,
+    readLog: (async (...args) => {
+      const log = await real.readLog(...args);
+      const then = logRead.during;
+      logRead.during = undefined;
+      then?.();
+      return log;
+    }) satisfies typeof real.readLog,
     writeLog: ((...args) => {
       refuseWhenFull(args[0]);
       return real.writeLog(...args);
@@ -31,7 +39,9 @@ vi.mock("./historyLog", async (importOriginal) => {
   };
 });
 
-const stored = vi.hoisted((): { before?: () => void; page?: () => void } => ({}));
+const stored = vi.hoisted(
+  (): { before?: () => void; page?: () => void; held?: Promise<void> } => ({}),
+);
 vi.mock("./blobStore", async (importOriginal) => {
   const real = await importOriginal<typeof import("./blobStore")>();
   return {
@@ -47,6 +57,7 @@ vi.mock("./blobStore", async (importOriginal) => {
         const then = stored.page;
         stored.page = undefined;
         then?.();
+        await stored.held;
         return hash;
       };
       return blobs;
@@ -129,6 +140,7 @@ const LARGE = "x".repeat(1_100_000);
 it.each([
   ["while a first open lists the files", listing, "during", true, ""],
   ["while a reopen lists the files", listing, "during", false, ""],
+  ["while a reopen reads its log", logRead, "during", false, ""],
   ["just after a first open read the file", stored, "page", true, ""],
   ["just after a reopen read the file", stored, "page", false, ""],
   ["while a first open lists the files, one of them large", listing, "during", true, LARGE],
@@ -154,6 +166,89 @@ it.each([
   await turn.close();
   const filed = (await steps(history)).filter(([who]) => who === "Agent");
   expect(filed).toEqual([]);
+});
+
+/** A first open whose copy of a large b.html has been read and waits to be recorded until `free`. */
+async function openWithHeldCopy(
+  onRead: (files: Opened) => void = () => {},
+  beforeRead: (files: Opened) => void = () => {},
+) {
+  const closed = await project({ ...START, "b.html": `B0${LARGE}` });
+  await closed.history.close();
+  let release = () => {};
+  stored.held = new Promise<void>((done) => (release = done));
+  const onPageRead = vi.fn(() => onRead(closed));
+  stored.page = onPageRead;
+  stored.before = () => {
+    stored.before = undefined;
+    beforeRead(closed);
+  };
+  const opened = { ...closed, historyRoot: tempDir("hf-first-open-") };
+  opened.history = await open(closed.projectDir, opened.historyRoot, {
+    quietMs: 60_000,
+    firstCopyFileMs: 50,
+  });
+  await vi.waitFor(() => expect(onPageRead).toHaveBeenCalled());
+  const free = async () => {
+    release();
+    stored.held = undefined;
+    await vi.waitFor(() => expect(opened.history.releaseBlocker()).not.toBe("first_copy"));
+  };
+  return { ...opened, free };
+}
+
+it("takes a late save of a large file whose save before it was claimed ahead of its first copy", async () => {
+  const opened = await openWithHeldCopy();
+  const { history, write, free } = opened;
+  serverSave(opened, "b.html", `B0${LARGE}`, `Bx${LARGE}`);
+  await history.claim(you, "Save ahead", ["b.html"], { overwrote: over("b.html", `B0${LARGE}`) });
+  await free();
+  await history.claim(you, "sweep", []);
+
+  const turn = await history.beginWindow(agent, "Turn");
+  write("a.html", "A1");
+  write("b.html", `B1${LARGE}`);
+  await history.claim(you, "Save a.html", ["a.html"], { overwrote: over("a.html", "A0") });
+  expect(await late(history, "b.html", `Bx${LARGE}`)).not.toBeNull();
+  await turn.close();
+});
+
+it("takes nothing when the turn put the text back and wrote again while that was being read", async () => {
+  const opened = await project(START, { quietMs: 60_000 });
+  const { history, write } = opened;
+  const turn = await history.beginWindow(agent, "Turn");
+  serverSave(opened, "b.html", "B0", "Bx");
+  write("b.html", "B0");
+  stored.page = () => {
+    write("b.html", "B agent");
+    serverSave(opened, "b.html", "B agent", "B later");
+  };
+  await history.claim(you, "sweep", []);
+  expect(stored.page).toBeUndefined();
+  write("a.html", "A1");
+  await history.claim(you, "Save a.html", ["a.html"], { overwrote: over("a.html", "A0") });
+  expect(await late(history, "b.html", "B0")).toBeNull();
+  await turn.close();
+});
+
+it("takes nothing when that happens to a large file during its first copy", async () => {
+  const opened = await openWithHeldCopy(
+    (files) => {
+      files.write("b.html", `By${LARGE}`);
+      serverSave(files, "b.html", `By${LARGE}`, `Bz${LARGE}`);
+    },
+    (files) => {
+      serverSave(files, "b.html", `B0${LARGE}`, `Bx${LARGE}`);
+      files.write("b.html", `B0${LARGE}`);
+    },
+  );
+  const turn = await opened.history.beginWindow(agent, "Turn");
+  await opened.free();
+  opened.write("a.html", "A1");
+  const overwrote = over("a.html", "A0");
+  await opened.history.claim(you, "Save a.html", ["a.html"], { overwrote });
+  expect(await late(opened.history, "b.html", `B0${LARGE}`)).toBeNull();
+  await turn.close();
 });
 
 it("leaves a filed change where it is unless the claim asks for it", async () => {
