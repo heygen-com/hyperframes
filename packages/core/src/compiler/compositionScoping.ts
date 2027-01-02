@@ -682,6 +682,7 @@ function buildScopedRuntimeInstallerExpression(): string {
     ? new Proxy(window, {
         get: function(target, prop) {
           if (prop === "__timelines") return __hfGetTimelineRegistry();
+          if (prop === "gsap" && target.gsap === __hfBaseGsap) return __hfScopedGsap;
           if (prop === "__hyperframes") return __hfScopedHyperframes;
           var value = Reflect.get(target, prop, target);
           if (prop === "SplitText") return __hfScopeSplitText(value);
@@ -696,6 +697,7 @@ function buildScopedRuntimeInstallerExpression(): string {
             __hfTimelineRegistryProxy = null;
             return true;
           }
+          if (prop === "gsap" && value === __hfScopedGsap) value = __hfBaseGsap;
           return Reflect.set(target, prop, value, target);
         },
       })
@@ -735,6 +737,10 @@ function buildScopedRuntimeInstallerExpression(): string {
     } catch {}
     return timeline;
   };
+  var __hfGsapTargetMethods = [
+    "to", "from", "fromTo", "set", "quickTo", "quickSetter",
+    "getProperty", "getTweensOf", "killTweensOf", "isTweening",
+  ];
   var __hfScopedGsap = !__hfBaseGsap || typeof Proxy !== "function"
     ? __hfBaseGsap
     : new Proxy(__hfBaseGsap, {
@@ -744,10 +750,11 @@ function buildScopedRuntimeInstallerExpression(): string {
               return __hfScopeTimeline(target.timeline.apply(target, arguments));
             };
           }
-          if (prop === "to" || prop === "from" || prop === "fromTo" || prop === "set") {
+          if (__hfGsapTargetMethods.indexOf(prop) !== -1 && typeof target[prop] === "function") {
             return function(firstArg) {
               var args = Array.prototype.slice.call(arguments);
               args[0] = __hfResolveGsapTarget(firstArg);
+              if (prop === "getProperty" && typeof firstArg === "string") args[0] = args[0][0];
               return target[prop].apply(target, args);
             };
           }
