@@ -61,7 +61,7 @@ const INPUT_SITES: Record<string, Site[]> = {
     own("a comparison of arguments; nothing is started"),
     own("a comparison of arguments; nothing is started"),
   ],
-  "producer/src/services/animatedGifPrep.ts": [SHARED],
+  "producer/src/services/animatedGifPrep.ts": [SHARED, own("the GIF passes the render encoded")],
   "producer/src/services/distributed/assemble.ts": [own("a chunk the render encoded")],
   "producer/src/services/distributed/audioSidecar.ts": [SHARED],
   "producer/src/services/distributed/chunkAudio.ts": [

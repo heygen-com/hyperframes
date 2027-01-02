@@ -1,4 +1,5 @@
 import { describe, expect, it } from "bun:test";
+import { spawnSync } from "node:child_process";
 import {
   existsSync,
   mkdirSync,
@@ -12,8 +13,10 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { parseAnimatedGifMetadata } from "@hyperframes/core";
 import { parseHTML } from "linkedom";
 import {
+  buildAnimatedGifJoinArgs,
   buildAnimatedGifTranscodeArgs,
   prepareAnimatedGifInputs,
   resolveLocalImageSourcePath,
@@ -77,12 +80,22 @@ function makeProject(): string {
   return mkdtempSync(join(tmpdir(), "hf-gif-prep-"));
 }
 
+function packetTimes(file: string): number[] {
+  return spawnSync(
+    "ffprobe",
+    ["-v", "error", "-show_entries", "packet=pts_time", "-of", "csv=p=0", "--", file],
+    { encoding: "utf8" },
+  )
+    .stdout.trim()
+    .split("\n")
+    .map((line) => Math.round(parseFloat(line) * 1000));
+}
+
 describe("buildAnimatedGifTranscodeArgs", () => {
   it("bounds the transcode inside ffmpeg itself, by CPU time and output size", () => {
     const args = buildAnimatedGifTranscodeArgs({
       inputPath: "/in/reaction.gif",
       outputPath: "/out/reaction.webm.tmp-1-2",
-      loopIterations: 1_000,
       padSeconds: 3_600,
     });
     // -timelimit is a global option, so it has to come before the input to apply at all.
@@ -93,15 +106,13 @@ describe("buildAnimatedGifTranscodeArgs", () => {
     expect(args.indexOf("-fs")).toBeGreaterThan(args.indexOf("-i"));
   });
 
-  it("builds VP9 WebM args with alpha and finite-loop expansion", () => {
+  it("builds VP9 WebM args with alpha for one pass", () => {
     const args = buildAnimatedGifTranscodeArgs({
       inputPath: "/in/reaction.gif",
       outputPath: "/out/reaction.webm",
-      loopIterations: 3,
     });
 
-    expect(args).toContain("-stream_loop");
-    expect(args).toContain("2");
+    expect(args).not.toContain("-stream_loop");
     expect(args).toContain("libvpx-vp9");
     expect(args).toContain("yuva420p");
     expect(args[args.indexOf("-cpu-used") + 1]).toBe("4");
@@ -114,11 +125,19 @@ describe("buildAnimatedGifTranscodeArgs", () => {
     const args = buildAnimatedGifTranscodeArgs({
       inputPath: "/in/reaction.gif",
       outputPath: "/out/reaction.webm",
-      loopIterations: 2,
       padSeconds: 1.5,
     });
 
     expect(args.join(" ")).toContain("tpad=stop_mode=clone:stop_duration=1.5");
+  });
+
+  it("joins passes by copying them, inside the same bounds", () => {
+    const args = buildAnimatedGifJoinArgs({ listPath: "/out/a.list", outputPath: "/out/a.webm" });
+
+    expect(args[args.indexOf("-c") + 1]).toBe("copy");
+    expect(args).not.toContain("libvpx-vp9");
+    expect(args.indexOf("-timelimit")).toBeLessThan(args.indexOf("-i"));
+    expect(Number(args[args.indexOf("-fs") + 1])).toBe(1024 * 1024 * 1024);
   });
 });
 
@@ -247,7 +266,7 @@ describe("prepareAnimatedGifInputs", () => {
             cacheDir,
             outputDir,
             transcode: async (request) => {
-              transcodes += 1;
+              if (request.args.includes("libvpx-vp9")) transcodes += 1;
               writeFileSync(request.outputPath, "webm");
             },
           });
@@ -293,6 +312,7 @@ describe("prepareAnimatedGifInputs", () => {
     const projectDir = makeProject();
     writeFileSync(join(projectDir, "sticker.gif"), gif([...frame(5), ...frame(15)], 0));
     const calls: AnimatedGifTranscodeRequest[] = [];
+    let list = "";
 
     const result = await prepareAnimatedGifInputs(
       `<img class="clip badge" data-start="1" data-duration="4" src="sticker.gif" alt="sticker" />`,
@@ -301,6 +321,9 @@ describe("prepareAnimatedGifInputs", () => {
         downloadDir: projectDir,
         transcode: async (request) => {
           calls.push(request);
+          if (request.args.includes("concat")) {
+            list = readFileSync(request.args[request.args.indexOf("-i") + 1]!, "utf8");
+          }
           writeFileSync(request.outputPath, "webm");
         },
       },
@@ -308,7 +331,7 @@ describe("prepareAnimatedGifInputs", () => {
 
     const { document } = parseHTML(result.html);
     const video = document.querySelector("video");
-    expect(video?.getAttribute("src")).toMatch(/^_animated_gif\/hfgif-v1-/);
+    expect(video?.getAttribute("src")).toMatch(/^_animated_gif\/hfgif-v2-/);
     expect(video?.getAttribute("class")).toBe("clip badge");
     expect(video?.hasAttribute("loop")).toBe(true);
     expect(video?.hasAttribute("muted")).toBe(true);
@@ -317,11 +340,15 @@ describe("prepareAnimatedGifInputs", () => {
     expect(document.querySelector("img")).toBeNull();
     expect(result.preparedAssets.size).toBe(1);
     expect(result.preparedGifs[0]?.metadata.delaysCentiseconds).toEqual([5, 15]);
-    expect(calls).toHaveLength(1);
-    // 0.2s source looped to cover the 4s clip window: 20 iterations baked in,
-    // because the render pipeline seek-syncs videos and ignores native loop.
+    // 0.2s source looped to cover the 4s clip window: one pass encoded, then joined 20 times.
     expect(result.preparedGifs[0]?.loopIterations).toBe(20);
-    expect(calls[0]?.args.join(" ")).toContain("-stream_loop 19");
+    expect(calls.filter(({ args }) => args.includes("libvpx-vp9"))).toHaveLength(1);
+    expect(calls).toHaveLength(2);
+    // Older ffmpeg loses the last picture's delay, so every copy but the last states the GIF's length.
+    const lines = list.trim().split("\n");
+    expect(lines.filter((line) => line.startsWith("file "))).toHaveLength(20);
+    expect(lines.filter((line, i) => i % 2 === 1)).toEqual(Array(19).fill("duration 0.2"));
+    expect(readdirSync(dirname(result.preparedGifs[0]!.outputPath))).toHaveLength(1);
   });
 
   for (const { name, loopCount, expectedLoops, expectedPad } of [
@@ -351,7 +378,7 @@ describe("prepareAnimatedGifInputs", () => {
         expect(prepared?.metadata.durationSeconds).toBe(0.2);
         expect(prepared?.loopIterations).toBe(expectedLoops);
         expect(prepared?.padSeconds).toBe(expectedPad);
-        if (loopCount === 0) expect(calls[0]?.args.join(" ")).toContain("-stream_loop 9");
+        if (loopCount === 0) expect(calls).toHaveLength(2);
         else expect(calls[0]?.args.join(" ")).toContain("tpad=stop_mode=clone:stop_duration=1.8");
       } finally {
         rmSync(projectDir, { recursive: true, force: true });
@@ -413,8 +440,134 @@ describe("prepareAnimatedGifInputs", () => {
 
     expect(result.preparedGifs[0]?.loop).toBe(false);
     expect(result.preparedGifs[0]?.loopIterations).toBe(3);
-    expect(calls[0]?.args).toContain("-stream_loop");
-    expect(calls[0]?.args).toContain("2");
+    expect(calls).toHaveLength(2);
+  });
+
+  it("shows a frame with a 1/100 s delay for 100 ms, like a browser", async () => {
+    const projectDir = makeProject();
+    const path = join(projectDir, "short.gif");
+    const source = "testsrc=size=64x64:rate=10:duration=0.6";
+    const made = spawnSync("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", source, path]);
+    expect(made.status).toBe(0);
+    const bytes = new Uint8Array(readFileSync(path));
+    const delays = [1, 0, 5, 1, 257, 20];
+    parseAnimatedGifMetadata(bytes, ({ controlPackedOffset }) => {
+      bytes.set(u16(delays.shift()!), controlPackedOffset! + 1);
+    });
+    expect(delays).toHaveLength(0);
+    writeFileSync(path, bytes);
+
+    const result = await prepareAnimatedGifInputs(`<img src="short.gif" data-duration="6.5" />`, {
+      projectDir,
+      downloadDir: projectDir,
+    });
+
+    const pass = [0, 100, 200, 250, 350, 2920];
+    const { outputPath } = result.preparedGifs[0]!;
+    expect(packetTimes(outputPath)).toEqual(
+      [0, 3120, 6240].flatMap((t) => pass.map((at) => t + at)),
+    );
+    expect(new Uint8Array(readFileSync(path))).toEqual(bytes);
+    expect(readdirSync(dirname(outputPath))).toHaveLength(1);
+  });
+
+  it("encodes from a copy only for a 1/100 s delay, and removes the copy on success, failure and cancel", async () => {
+    const projectDir = makeProject();
+    const short = gif([...frame(1), ...frame(7)], 0);
+    const expected = Uint8Array.from(gif([...frame(10), ...frame(7)], 0));
+    writeFileSync(join(projectDir, "short.gif"), short);
+    writeFileSync(join(projectDir, "zero.gif"), gif([...frame(0), ...frame(2)], 0));
+    const run = async (name: string, end: "done" | "fails" | "cancelled") => {
+      const outputDir = join(projectDir, `${name}-${end}`);
+      const abort = new AbortController();
+      const inputs: string[] = [];
+      const prepared = prepareAnimatedGifInputs(`<img src="${name}.gif" data-duration="0.1" />`, {
+        projectDir,
+        downloadDir: projectDir,
+        outputDir,
+        signal: abort.signal,
+        transcode: async ({ args, inputPath, outputPath }) => {
+          inputs.push(inputPath);
+          expect(args).toContain(inputPath);
+          if (name === "short") {
+            expect(new Uint8Array(readFileSync(inputPath))).toEqual(expected);
+          }
+          if (end === "cancelled") abort.abort();
+          if (end !== "done") throw new Error(end);
+          writeFileSync(outputPath, "webm");
+        },
+      });
+      if (end === "done") await prepared;
+      else await expect(prepared).rejects.toThrow(end);
+      return {
+        copied: inputs[0] !== join(projectDir, `${name}.gif`),
+        left: readdirSync(outputDir),
+      };
+    };
+
+    expect((await run("zero", "done")).copied).toBe(false);
+    const done = await run("short", "done");
+    expect(done.copied).toBe(true);
+    expect(done.left).toEqual([expect.stringMatching(/\.webm$/)]);
+    expect(await run("short", "fails")).toEqual({ copied: true, left: [] });
+    expect(await run("short", "cancelled")).toEqual({ copied: true, left: [] });
+    expect(new Uint8Array(readFileSync(join(projectDir, "short.gif")))).toEqual(short);
+  });
+
+  it("keeps the GIF's own picture times in every loop", async () => {
+    const projectDir = makeProject();
+    const path = join(projectDir, "fifteen.gif");
+    const source = "testsrc=size=64x64:rate=15:duration=1";
+    const made = spawnSync("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", source, path]);
+    expect(made.status).toBe(0);
+    const result = await prepareAnimatedGifInputs(`<img src="fifteen.gif" data-duration="3" />`, {
+      projectDir,
+      downloadDir: projectDir,
+    });
+
+    const pass = packetTimes(path);
+    expect(pass.slice(0, 4)).toEqual([0, 70, 130, 200]);
+    expect(packetTimes(result.preparedGifs[0]!.outputPath)).toEqual(
+      [0, 1000, 2000].flatMap((start) => pass.map((at) => start + at)),
+    );
+  });
+
+  it("encodes every loop when joined passes would pass the output size limit", async () => {
+    const projectDir = makeProject();
+    writeFileSync(join(projectDir, "large.gif"), gif([...frame(50), ...frame(50)], 0));
+    const kinds = async (passBytes: number) => {
+      const ran: string[] = [];
+      await prepareAnimatedGifInputs(`<img src="large.gif" data-duration="4" />`, {
+        projectDir,
+        downloadDir: projectDir,
+        outputDir: join(projectDir, String(passBytes)),
+        transcode: async ({ args, outputPath }) => {
+          ran.push(
+            args.includes("concat") ? "join" : args.includes("-stream_loop") ? "loops" : "pass",
+          );
+          writeFileSync(outputPath, "webm");
+          truncateSync(outputPath, ran.at(-1) === "pass" ? passBytes : 4);
+        },
+      });
+      return ran;
+    };
+
+    expect(await kinds(256 * 1024 * 1024 - 1)).toEqual(["pass", "join"]);
+    expect(await kinds(256 * 1024 * 1024)).toEqual(["pass", "loops"]);
+  });
+
+  it("repeats a counted loop only as often as its clip shows it", async () => {
+    const projectDir = makeProject();
+    writeFileSync(join(projectDir, "counted.gif"), gif([...frame(10), ...frame(10)], 400));
+
+    const result = await prepareAnimatedGifInputs(`<img src="counted.gif" data-duration="1" />`, {
+      projectDir,
+      downloadDir: projectDir,
+      transcode: async (request) => writeFileSync(request.outputPath, "webm"),
+    });
+
+    expect(result.preparedGifs[0]?.loopIterations).toBe(5);
+    expect(result.preparedGifs[0]?.padSeconds).toBe(0);
   });
 
   it("reads no GIF outside the project unless the caller allows outside files", async () => {
@@ -445,7 +598,7 @@ describe("prepareAnimatedGifInputs", () => {
 
     const trusted = await prepareAnimatedGifInputs(html, { ...options, allowOutsideFiles: true });
     expect(trusted.preparedGifs).toHaveLength(2);
-    expect(calls).toHaveLength(1);
+    expect(calls).toHaveLength(2);
   });
 
   it("reads a remote GIF that Studio saved in the private downloads folder", async () => {
@@ -488,7 +641,7 @@ describe("prepareAnimatedGifInputs", () => {
 
     const { document } = parseHTML(result.html);
     expect(document.querySelector("video")?.getAttribute("src")).toMatch(
-      /^_animated_gif\/hfgif-v1-/,
+      /^_animated_gif\/hfgif-v2-/,
     );
     expect(result.preparedGifs[0]?.sourceSrc).toBe(sourceUrl);
   });

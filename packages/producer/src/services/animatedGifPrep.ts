@@ -8,8 +8,9 @@ import {
   readFileSync,
   rmSync,
   statSync,
+  writeFileSync,
 } from "node:fs";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { parseHTML } from "@hyperframes/parsers/linkedom";
 import { decodeUrlPathVariants } from "@hyperframes/parsers/composition";
 import {
@@ -36,7 +37,7 @@ import { escapesAssetRoot, outsideAssetRefusal, withProjectFile } from "../utils
 import { encoderFailureError } from "./render/encoderInterruption.js";
 
 const PREPARED_GIF_SUBDIR = RENDER_FOLDERS.animatedGif;
-const CACHE_SCHEMA = "hfgif-v1";
+const CACHE_SCHEMA = "hfgif-v2";
 
 export interface PreparedAnimatedGif {
   id: string;
@@ -178,17 +179,26 @@ function computePreparedGifHash(
     .digest("hex");
 }
 
+/** From 6.1 on, ffmpeg shows a frame with a 1/100 s delay for 10 ms; browsers and our parser use 100 ms. */
+function withBrowserDelays(bytes: Uint8Array): Uint8Array | null {
+  const delays: number[] = [];
+  parseAnimatedGifMetadata(bytes, ({ controlPackedOffset: at }) => {
+    if (at !== null && bytes[at + 1] === 1 && bytes[at + 2] === 0) delays.push(at + 1);
+  });
+  if (delays.length === 0) return null;
+  const copy = Uint8Array.from(bytes);
+  for (const at of delays) copy[at] = 10;
+  return copy;
+}
+
 function resolveLoop(metadata: AnimatedGifMetadata, override: boolean | null): boolean {
   if (override != null) return override;
   return metadata.loopCount === 0;
 }
 
 /**
- * The render pipeline seek-syncs <video> elements and does not honor the
- * native `loop` attribute, so a 2s WebM inside a 10s clip would vanish after
- * 2s. Prep-time knows the clip window, so looping is baked into the encoded
- * file: enough `-stream_loop` iterations to cover the window, plus a
- * clone-frame pad for finite-loop GIFs that hold their last frame.
+ * Loops are written into the prepared file: repeating one pass at render time shows some pictures a
+ * frame late. One pass is encoded and joined to itself, then a counted loop holds its last frame.
  */
 const MAX_LOOP_ITERATIONS = 1_000;
 const MAX_PAD_SECONDS = 3_600;
@@ -235,7 +245,11 @@ function resolvePreparedPlayback(
         ? Math.min(MAX_LOOP_ITERATIONS, Math.max(1, Math.ceil(windowSeconds / gifDuration)))
         : 1;
   } else if (loopOverride == null && metadata.loopCount != null && metadata.loopCount > 1) {
-    loopIterations = Math.min(MAX_LOOP_ITERATIONS, metadata.loopCount);
+    const shown =
+      windowSeconds != null && gifDuration != null
+        ? Math.max(1, Math.ceil(windowSeconds / gifDuration))
+        : MAX_LOOP_ITERATIONS;
+    loopIterations = Math.min(MAX_LOOP_ITERATIONS, metadata.loopCount, shown);
   }
 
   let padSeconds = 0;
@@ -252,7 +266,7 @@ function resolvePreparedPlayback(
 export function buildAnimatedGifTranscodeArgs(input: {
   inputPath: string;
   outputPath: string;
-  loopIterations: number;
+  loopIterations?: number;
   padSeconds?: number;
 }): string[] {
   const args = [
@@ -262,7 +276,7 @@ export function buildAnimatedGifTranscodeArgs(input: {
     "-timelimit",
     String(FFMPEG_SELF_CPU_SECONDS_CAP),
   ];
-  if (input.loopIterations > 1) {
+  if (input.loopIterations && input.loopIterations > 1) {
     args.push("-stream_loop", String(input.loopIterations - 1));
   }
   args.push(
@@ -286,6 +300,9 @@ export function buildAnimatedGifTranscodeArgs(input: {
     "18",
     "-b:v",
     "0",
+    // GIF delays count in 1/100 s. ffmpeg's guessed frame rate moves pictures and can make every loop run long.
+    "-enc_time_base",
+    "1:100",
     ...(input.padSeconds && input.padSeconds > 0
       ? ["-vf", `tpad=stop_mode=clone:stop_duration=${input.padSeconds}`]
       : []),
@@ -299,6 +316,33 @@ export function buildAnimatedGifTranscodeArgs(input: {
     input.outputPath,
   );
   return args;
+}
+
+export function buildAnimatedGifJoinArgs(input: {
+  listPath: string;
+  outputPath: string;
+}): string[] {
+  return [
+    "-hide_banner",
+    "-loglevel",
+    "error",
+    "-timelimit",
+    String(FFMPEG_SELF_CPU_SECONDS_CAP),
+    "-f",
+    "concat",
+    "-i",
+    input.listPath,
+    "-map",
+    "0:v:0",
+    "-c",
+    "copy",
+    "-fs",
+    String(FFMPEG_SELF_OUTPUT_BYTES_CAP),
+    "-f",
+    "webm",
+    "-y",
+    input.outputPath,
+  ];
 }
 
 function abortError(): Error {
@@ -328,9 +372,11 @@ async function runAnimatedGifTranscode(request: AnimatedGifTranscodeRequest): Pr
 async function ensurePreparedWebm(input: {
   projectDir: string;
   sourcePath: string;
+  bytes: Uint8Array;
   cachePath: string;
   outputPath: string;
   loopIterations: number;
+  passSeconds: number;
   padSeconds: number;
   timeoutMs?: number;
   signal?: AbortSignal;
@@ -345,26 +391,63 @@ async function ensurePreparedWebm(input: {
 
   if (!isUsableFile(input.cachePath)) {
     const tmpPath = `${input.cachePath}.tmp-${process.pid}-${randomUUID()}`;
-    const args = buildAnimatedGifTranscodeArgs({
-      inputPath: input.sourcePath,
-      outputPath: tmpPath,
-      loopIterations: input.loopIterations,
-      padSeconds: input.padSeconds,
-    });
+    const passPath = `${tmpPath}.pass`;
+    const lastPath = `${tmpPath}.last`;
+    const listPath = `${tmpPath}.list`;
+    const copyPath = `${tmpPath}.gif`;
+    let inputPath = input.sourcePath;
     const transcode = input.transcode ?? runAnimatedGifTranscode;
-    try {
+    const run = async (args: string[], outputPath: string) => {
       await transcode({
-        inputPath: input.sourcePath,
-        outputPath: tmpPath,
+        inputPath,
+        outputPath,
         args,
         timeoutMs: input.timeoutMs,
         signal: input.signal,
       });
-      if (!isUsableFile(tmpPath)) {
+      if (!isUsableFile(outputPath)) {
         throw new Error("Animated GIF transcode produced an empty output");
       }
-      if (statSync(tmpPath).size >= FFMPEG_SELF_OUTPUT_BYTES_CAP) {
+      if (statSync(outputPath).size >= FFMPEG_SELF_OUTPUT_BYTES_CAP) {
         throw new Error("Animated GIF transcode reached its output size limit");
+      }
+    };
+    const encode = (outputPath: string, padSeconds: number, loopIterations = 1) =>
+      run(
+        buildAnimatedGifTranscodeArgs({
+          inputPath,
+          outputPath,
+          loopIterations,
+          padSeconds,
+        }),
+        outputPath,
+      );
+    try {
+      const copy = withBrowserDelays(input.bytes);
+      if (copy) {
+        writeFileSync(copyPath, copy);
+        inputPath = copyPath;
+      }
+      if (input.loopIterations === 1) {
+        await encode(tmpPath, input.padSeconds);
+      } else {
+        await encode(passPath, 0);
+        if (input.padSeconds > 0) await encode(lastPath, input.padSeconds);
+        const last = input.padSeconds > 0 ? lastPath : passPath;
+        const joinedBytes =
+          statSync(passPath).size * (input.loopIterations - 1) + statSync(last).size;
+        if (joinedBytes < FFMPEG_SELF_OUTPUT_BYTES_CAP) {
+          // ffmpeg 5.1 and older drop the last picture's own delay from the pass, so its length is stated here.
+          const pass = `file '${basename(passPath)}'\nduration ${input.passSeconds}\n`;
+          const list = pass.repeat(input.loopIterations - 1) + `file '${basename(last)}'\n`;
+          writeFileSync(listPath, list);
+          await run(buildAnimatedGifJoinArgs({ listPath, outputPath: tmpPath }), tmpPath);
+        } else {
+          // Every joined pass starts with a full picture; one long encode can come out smaller and still fit.
+          rmSync(passPath, { force: true });
+          rmSync(lastPath, { force: true });
+          await encode(tmpPath, input.padSeconds, input.loopIterations);
+        }
       }
       if (!isUsableFile(input.cachePath)) {
         renameWithRetry(tmpPath, input.cachePath);
@@ -376,6 +459,8 @@ async function ensurePreparedWebm(input: {
       throw error instanceof Error
         ? withProjectFile(error, input.projectDir, input.sourcePath)
         : error;
+    } finally {
+      for (const path of [passPath, lastPath, listPath, copyPath]) rmSync(path, { force: true });
     }
   }
 
@@ -484,9 +569,11 @@ export async function prepareAnimatedGifInputs(
     await ensurePreparedWebm({
       projectDir: options.projectDir,
       sourcePath,
+      bytes,
       cachePath,
       outputPath,
       loopIterations,
+      passSeconds: metadata.durationSeconds,
       padSeconds,
       timeoutMs: options.timeoutMs,
       signal: options.signal,
