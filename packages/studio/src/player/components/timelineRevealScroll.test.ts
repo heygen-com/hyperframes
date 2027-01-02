@@ -43,9 +43,20 @@ describe("computeRevealScroll", () => {
     expect(result.left).toBe(510 - 32 - REVEAL_SCROLL_PADDING_PX);
   });
 
-  it("aligns the start edge when the clip is wider than the viewport", () => {
+  it("aligns the start edge when an off-screen clip is wider than the viewport", () => {
     const result = computeRevealScroll(makeInput({ clipLeft: 2000, clipRight: 4000 }));
     expect(result.left).toBe(2000 - 32 - REVEAL_SCROLL_PADDING_PX);
+  });
+
+  it("does not scroll when a clip wider than the viewport is already visible in view", () => {
+    // Spanning the entire visible window.
+    expect(
+      computeRevealScroll(makeInput({ scrollLeft: 1000, clipLeft: 0, clipRight: 4000 })).left,
+    ).toBeNull();
+    // Tail of an oversized clip visible in the viewport.
+    expect(
+      computeRevealScroll(makeInput({ scrollLeft: 1500, clipLeft: 0, clipRight: 2000 })).left,
+    ).toBeNull();
   });
 
   it("never returns a negative scroll target", () => {
