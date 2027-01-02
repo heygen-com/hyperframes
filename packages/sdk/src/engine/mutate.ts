@@ -502,7 +502,7 @@ function handleSetStyle(
     const el = resolveEditable(parsed.document, id);
     if (!el) continue;
     const old = getElementStyles(el);
-    setElementStyles(el, styles);
+    const clearedAt = setElementStyles(el, styles);
     for (const [prop, value] of Object.entries(styles)) {
       // Normalize to the camelCase key the style map + patch grammar use. A
       // hyphenated op key ("transform-origin") otherwise misses the camelCase
@@ -519,7 +519,7 @@ function handleSetStyle(
       } else if (oldValue !== null) {
         const p = scalarDelete(path, oldValue);
         result.forward.push(p.forward);
-        result.inverse.push(p.inverse);
+        result.inverse.push({ ...p.inverse, styleIndex: clearedAt.get(key) });
       }
     }
   }
