@@ -662,17 +662,14 @@ export function rewriteColorGradingLutUrl(
   if (!isRecord(parsed)) return value;
 
   const lut = parsed.lut;
-  if (typeof lut === "string") {
-    const trimmed = lut.trim();
-    if (!trimmed || isColorGradingVariableRef(trimmed)) return value;
-    const rewritten = rewriteUrl(trimmed);
-    return rewritten === trimmed ? value : JSON.stringify({ ...parsed, lut: rewritten });
-  }
-  if (!isRecord(lut) || typeof lut.src !== "string") return value;
-  const trimmed = lut.src.trim();
+  const src = typeof lut === "string" ? lut : isRecord(lut) ? lut.src : undefined;
+  if (typeof src !== "string") return value;
+  const trimmed = src.trim();
   if (!trimmed || isColorGradingVariableRef(trimmed)) return value;
+
   const rewritten = rewriteUrl(trimmed);
-  return rewritten === trimmed
-    ? value
-    : JSON.stringify({ ...parsed, lut: { ...lut, src: rewritten } });
+  if (rewritten === trimmed) return value;
+  if (isRecord(lut)) lut.src = rewritten;
+  else parsed.lut = rewritten;
+  return JSON.stringify(parsed);
 }

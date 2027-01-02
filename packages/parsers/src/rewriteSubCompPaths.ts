@@ -102,32 +102,6 @@ export function rewriteAssetPath(
 export const ASSET_PATH_ATTR_SELECTOR =
   "[src], [href], [poster], [xlink\\:href], [srcset], [data-color-grading]";
 
-function rewriteElementAssetPaths<T>(
-  el: T,
-  compSrcPath: string,
-  getAttr: (el: T, attr: string) => string | null | undefined,
-  setAttr: (el: T, attr: string, value: string) => void,
-  assetExists?: AssetExists,
-  charge?: ChargeRebase,
-): void {
-  for (const attr of PATH_ATTRS) {
-    const val = (getAttr(el, attr) || "").trim();
-    const rewritten = rewriteAssetPath(compSrcPath, val, assetExists, charge);
-    if (rewritten !== val) setAttr(el, attr, rewritten);
-  }
-  const rebaseUrl = (url: string) => rewriteAssetPath(compSrcPath, url, assetExists, charge);
-  const srcset = getAttr(el, "srcset");
-  if (srcset) {
-    const rewritten = rewriteSrcsetUrls(srcset, rebaseUrl);
-    if (rewritten !== srcset) setAttr(el, "srcset", rewritten);
-  }
-  const grading = getAttr(el, "data-color-grading");
-  if (grading) {
-    const rewritten = rewriteColorGradingLutUrl(grading, rebaseUrl);
-    if (rewritten !== grading) setAttr(el, "data-color-grading", rewritten);
-  }
-}
-
 /**
  * Rewrite relative `src`, `href`, `poster`, `xlink:href`, `srcset`, and
  * `data-color-grading` LUT attributes on elements within a DOM tree, adjusting
@@ -147,7 +121,22 @@ export function rewriteAssetPaths<T>(
   charge?: ChargeRebase,
 ): void {
   for (const el of elements) {
-    rewriteElementAssetPaths(el, compSrcPath, getAttr, setAttr, assetExists, charge);
+    for (const attr of PATH_ATTRS) {
+      const val = (getAttr(el, attr) || "").trim();
+      const rewritten = rewriteAssetPath(compSrcPath, val, assetExists, charge);
+      if (rewritten !== val) setAttr(el, attr, rewritten);
+    }
+    const rebaseUrl = (url: string) => rewriteAssetPath(compSrcPath, url, assetExists, charge);
+    const srcset = getAttr(el, "srcset");
+    if (srcset) {
+      const rewritten = rewriteSrcsetUrls(srcset, rebaseUrl);
+      if (rewritten !== srcset) setAttr(el, "srcset", rewritten);
+    }
+    const grading = getAttr(el, "data-color-grading");
+    if (grading) {
+      const rewritten = rewriteColorGradingLutUrl(grading, rebaseUrl);
+      if (rewritten !== grading) setAttr(el, "data-color-grading", rewritten);
+    }
   }
 }
 
