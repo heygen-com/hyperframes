@@ -75,14 +75,19 @@ describe("assertKnownFlags", () => {
 
   // citty coerces any boolean value other than the string "false" to true, so
   // `--docker=no` silently turns docker ON instead of being a usage error.
-  it("rejects a boolean flag value that is not exactly true or false", () => {
+  // `=1` is the one exception: it has always worked as on (`--json=1`), and
+  // citty's coercion to true is what it says. `=0` would also coerce to
+  // true — the opposite of what it says — so it stays rejected.
+  it("rejects a boolean flag value that is not exactly true, false or 1", () => {
     for (const raw of ["--docker=no", "--docker=off", "--docker=0", "--docker=", "--docker=yes"]) {
-      expect(ok([raw])).toThrow(/--docker only takes true or false/);
+      expect(ok([raw])).toThrow(/--docker only takes true, false or 1/);
     }
-    expect(ok(["--json=no"])).toThrow(/--json only takes true or false/);
-    expect(ok(["--docker=TRUE"])).toThrow(/--docker only takes true or false/);
+    expect(ok(["--json=no"])).toThrow(/--json only takes true, false or 1/);
+    expect(ok(["--docker=TRUE"])).toThrow(/--docker only takes true, false or 1/);
     expect(ok(["--docker=true"])).not.toThrow();
     expect(ok(["--docker=false"])).not.toThrow();
+    expect(ok(["--docker=1"])).not.toThrow();
+    expect(ok(["--json=1"])).not.toThrow();
     expect(ok(["--docker"])).not.toThrow();
     expect(ok(["--no-docker"])).not.toThrow();
   });
@@ -91,22 +96,22 @@ describe("assertKnownFlags", () => {
     expect(() => assertKnownFlags(cmd, ["--docker=no"], "render")).toThrow(
       expect.objectContaining({
         code: "unknown_flag",
-        hint: "Use --docker on its own to turn it on, --no-docker to turn it off, or --docker=true/false.",
+        hint: "Use --docker on its own to turn it on, --no-docker to turn it off, or --docker=true/false/1.",
       }),
     );
   });
 
   it("rejects a bad boolean value on an alias and a camelCase spelling", () => {
-    expect(ok(["--d=no"])).toThrow(/--d only takes true or false/);
+    expect(ok(["--d=no"])).toThrow(/--d only takes true, false or 1/);
     expect(ok(["--d=false"])).not.toThrow();
     const browser = {
       args: { openBrowser: { type: "boolean" } },
     } as unknown as CommandDef<ArgsDef>;
     expect(() => assertKnownFlags(browser, ["--open-browser=no"])).toThrow(
-      /--open-browser only takes true or false/,
+      /--open-browser only takes true, false or 1/,
     );
     expect(() => assertKnownFlags(browser, ["--openBrowser=off"])).toThrow(
-      /--openBrowser only takes true or false/,
+      /--openBrowser only takes true, false or 1/,
     );
     expect(() => assertKnownFlags(browser, ["--open-browser=false"])).not.toThrow();
   });
@@ -338,6 +343,24 @@ describe("guardSwallowedFlagValues end-to-end (via citty's real runCommand + the
     );
   });
 
+  // The swallowed token also carries an invalid boolean value: the missing
+  // value is still the error to show, not "--json only takes true, false or 1".
+  // Second case is cli.unknownCommandText.test.ts's exact token.
+  it("reports the missing value first when the swallowed flag has a bad boolean value", async () => {
+    const catalogCommand = (await import("../commands/catalog.js")).default as CommandDef<any>;
+    const wrapped = await wrapTestCommand(catalogCommand);
+    const errorLog = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      for (const swallowed of ["--json=no", "--json=a\u001b[2Jb\nError: c"]) {
+        await expect(runCommand(wrapped, { rawArgs: ["--query", swallowed] })).rejects.toThrow(
+          /Missing value for --query/,
+        );
+      }
+    } finally {
+      errorLog.mockRestore();
+    }
+  });
+
   it("accepts the equals form and rejects the space-separated swallow, both through the real pipeline", async () => {
     let capturedArgs: Record<string, unknown> | undefined;
     const testCommand: CommandDef<any> = {
@@ -431,12 +454,15 @@ describe("guardSwallowedFlagValues end-to-end (via citty's real runCommand + the
     };
     const wrapped = await wrapTestCommand(testCommand);
     await expect(runCommand(wrapped, { rawArgs: ["--open=no"] })).rejects.toThrow(
-      /--open only takes true or false/,
+      /--open only takes true, false or 1/,
     );
     expect(capturedArgs).toBeUndefined();
 
     await runCommand(wrapped, { rawArgs: ["--open=false"] });
     expect(capturedArgs).toEqual(expect.objectContaining({ open: false }));
+
+    await runCommand(wrapped, { rawArgs: ["--open=1"] });
+    expect(capturedArgs).toEqual(expect.objectContaining({ open: true }));
   });
 
   it("passes a nested command's full path, so `skills check` does not inherit check's rewrite", async () => {

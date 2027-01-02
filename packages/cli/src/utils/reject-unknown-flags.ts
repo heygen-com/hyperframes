@@ -78,9 +78,11 @@ function negatedWithValue(tok: string, negatable: Set<string>): string | null {
   return negatable.has(base) ? base : null;
 }
 
-// The boolean a `--<flag>=<value>` token names when the value is neither `true`
-// nor `false`, else null. citty coerces any other string to true (`--docker=no`
-// turns docker on), so only the two exact spellings may pass.
+// The boolean a `--<flag>=<value>` token names when the value is not `true`,
+// `false` or `1`, else null. citty coerces any string other than `false` to
+// true (`--docker=no` turns docker on), so a value may pass only when that
+// coercion matches what it says: `1` is on, as `--json=1` has always meant.
+// `0` stays rejected — citty would turn it on, the opposite of what it says.
 function booleanWithInvalidValue(tok: string, negatable: Set<string>): string | null {
   if (!tok.startsWith("--")) return null;
   const eq = tok.indexOf("=");
@@ -88,7 +90,7 @@ function booleanWithInvalidValue(tok: string, negatable: Set<string>): string | 
   const name = tok.slice(2, eq);
   if (!negatable.has(name)) return null;
   const value = tok.slice(eq + 1);
-  return value === "true" || value === "false" ? null : name;
+  return value === "true" || value === "false" || value === "1" ? null : name;
 }
 
 // A bare `--no-<boolean>` (no `=<value>`) is a known flag: citty negates it.
@@ -155,7 +157,7 @@ function throwIfNegatedWithValue(tok: string, negatable: Set<string>): void {
     code: "unknown_flag",
     hint:
       negated.length > 1
-        ? `Use --no-${negated} on its own to turn it off, or --${negated}=true/false.`
+        ? `Use --no-${negated} on its own to turn it off, or --${negated}=true/false/1.`
         : `Use --no-${negated} on its own, without a value.`,
   });
 }
@@ -163,9 +165,9 @@ function throwIfNegatedWithValue(tok: string, negatable: Set<string>): void {
 function throwIfInvalidBooleanValue(tok: string, negatable: Set<string>): void {
   const name = booleanWithInvalidValue(tok, negatable);
   if (!name) return;
-  throw new CliUsageError(`--${name} only takes true or false`, {
+  throw new CliUsageError(`--${name} only takes true, false or 1`, {
     code: "unknown_flag",
-    hint: `Use --${name} on its own to turn it on, --no-${name} to turn it off, or --${name}=true/false.`,
+    hint: `Use --${name} on its own to turn it on, --no-${name} to turn it off, or --${name}=true/false/1.`,
   });
 }
 
@@ -315,4 +317,24 @@ export function guardSwallowedFlagValues(
     out[i] = `${tok}=`;
   }
   return { rawArgs: out ?? rawArgs, rewritten: out !== undefined };
+}
+
+/**
+ * Both flag checks, in the order their errors should surface. The swallow
+ * guard runs first: in `catalog --query --json=no` the `--json=no` token was
+ * swallowed as --query's value, never a flag of its own, so "Missing value
+ * for --query" is the error to show — not the boolean-value one
+ * assertKnownFlags would raise for that same token. The guard only fires on
+ * known flag spellings, so unknown flags (and --json on a command with no
+ * JSON output) still reach assertKnownFlags unchanged. Every caller that
+ * checks flags goes through here so the precedence cannot drift by site.
+ */
+export function guardFlagValuesAndAssertKnown(
+  cmd: CommandDef<any>,
+  path: string,
+  rawArgs: string[],
+): SwallowGuardResult {
+  const guarded = guardSwallowedFlagValues(cmd, path, rawArgs);
+  assertKnownFlags(cmd, guarded.rawArgs, path);
+  return guarded;
 }

@@ -23,7 +23,7 @@ import { resolveProject } from "../utils/project.js";
 import { createRenderCancellationScope } from "../utils/renderCancellation.js";
 import { outsideAssetsAllowed } from "../utils/receivedRender.js";
 import { outsideAssetsAllowedOrWarn } from "../utils/renderOutsideFiles.js";
-import { assertKnownFlags } from "../utils/reject-unknown-flags.js";
+import { guardFlagValuesAndAssertKnown } from "../utils/reject-unknown-flags.js";
 import { withMeta } from "../utils/updateCheck.js";
 
 export const examples: Example[] = [
@@ -373,7 +373,7 @@ export default defineCommand({
     json: { type: "boolean", description: "Output as JSON", default: false },
   },
   setup({ rawArgs, cmd }) {
-    assertKnownFlags({ args: cmd.args }, rawArgs);
+    guardFlagValuesAndAssertKnown({ args: cmd.args }, "audio", rawArgs);
   },
   async run({ args }) {
     const flags = args as unknown as AudioFlags;

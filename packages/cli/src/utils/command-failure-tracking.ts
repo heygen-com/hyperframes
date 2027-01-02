@@ -1,7 +1,7 @@
 import { parseArgs } from "citty";
 import type { ArgsDef, CommandContext, CommandDef } from "citty";
 import { resolveExtraPositionals } from "./reject-extra-positionals.js";
-import { assertKnownFlags, guardSwallowedFlagValues } from "./reject-unknown-flags.js";
+import { guardFlagValuesAndAssertKnown } from "./reject-unknown-flags.js";
 
 // citty types subcommands as `CommandDef<any>` (SubCommandsDef); mirror that so
 // each command's specific args type is accepted without per-command generics.
@@ -88,8 +88,7 @@ function guardLeafFlags(
   ctx: CommandContext<any>,
   rawArgs: string[],
 ): void {
-  assertKnownFlags(cmd, rawArgs, path);
-  const guarded = guardSwallowedFlagValues(cmd, path, rawArgs);
+  const guarded = guardFlagValuesAndAssertKnown(cmd, path, rawArgs);
   if (!guarded.rewritten) return;
   ctx.rawArgs = guarded.rawArgs;
   ctx.args = parseArgs(guarded.rawArgs, (cmd.args ?? {}) as ArgsDef);
