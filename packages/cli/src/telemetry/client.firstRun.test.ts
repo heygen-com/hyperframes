@@ -5,12 +5,31 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 const enqueue = vi.fn();
 const notices: string[] = [];
+let disk: Record<string, unknown> = {};
+const setTelemetryChoice = vi.fn((enabled: boolean) => {
+  disk.telemetryConsent = enabled ? "yes" : "no";
+  return { ok: true };
+});
+let backgroundJob = false;
+const askTypedYesOrNo = vi.fn(async () => "none");
 
-async function loadClient(stored: { telemetryNoticeShown: boolean; writeLands: boolean }) {
+async function loadClient(stored: {
+  telemetryNoticeShown: boolean;
+  writeLands: boolean;
+  saved?: Record<string, unknown>;
+}) {
   vi.resetModules();
   vi.stubEnv("HYPERFRAMES_NO_TELEMETRY", "");
   vi.stubEnv("DO_NOT_TRACK", "");
-  const disk: Record<string, unknown> = { telemetryNoticeShown: stored.telemetryNoticeShown };
+  disk = {
+    telemetryNoticeShown: stored.telemetryNoticeShown,
+    ...stored.saved,
+  };
+  vi.doMock("../utils/attendedTerminal.js", async (original) => ({
+    ...(await original<object>()),
+    mayBeBackgroundJob: () => backgroundJob,
+  }));
+  vi.doMock("../ui/prompts.js", () => ({ askTypedYesOrNo }));
   vi.doMock("../utils/env.js", () => ({ isDevMode: () => false }));
   vi.doMock("../ui/diagnostics.js", () => ({
     diag: { notice: (line = "") => notices.push(line) },
@@ -22,6 +41,7 @@ async function loadClient(stored: { telemetryNoticeShown: boolean; writeLands: b
       if (stored.writeLands) Object.assign(disk, config);
       return stored.writeLands;
     },
+    setTelemetryChoice,
     getIdentityPersistence: () => "durable",
     getIdentityWriteOutcome: () => undefined,
   }));
@@ -35,12 +55,15 @@ async function loadClient(stored: { telemetryNoticeShown: boolean; writeLands: b
 
 describe("first-run telemetry notice", () => {
   afterEach(() => {
-    enqueue.mockClear();
+    vi.clearAllMocks();
+    backgroundJob = false;
     notices.length = 0;
     vi.unstubAllEnvs();
     for (const id of [
       "../utils/env.js",
       "../ui/diagnostics.js",
+      "../ui/prompts.js",
+      "../utils/attendedTerminal.js",
       "./canary.js",
       "./config.js",
       "./transport.js",
@@ -99,5 +122,48 @@ describe("first-run telemetry notice", () => {
     client.trackEvent("cli_command", {});
     expect(client.showTelemetryNotice()).toBe(false);
     expect(enqueue).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["someone new", "consent", {}, true, "asked"],
+    ["someone who saw the notice", "consent", { telemetryConsentNoticeShown: true }, true, "asked"],
+    ["someone asked before", "consent", { telemetryConsentAsked: true }, true, "not_asked"],
+    ["someone who said no", "consent", { telemetryConsent: "no" }, true, "not_asked"],
+    ["someone elsewhere", "other", {}, true, "not_asked"],
+    ["nobody when it cannot be saved", "consent", {}, false, "not_asked"],
+    ["nobody in a job started with &", "consent", {}, true, "not_asked"],
+  ])("asks for usage data: %s", async (who, region, saved, writeLands, expected) => {
+    backgroundJob = who.endsWith("&");
+    vi.stubEnv("HYPERFRAMES_TELEMETRY_REGION", region);
+    const client = await loadClient({ telemetryNoticeShown: true, writeLands, saved });
+
+    expect(await client.askUsageData()).toBe(expected);
+    expect(await client.askUsageData()).toBe("not_asked");
+    expect(askTypedYesOrNo).toHaveBeenCalledTimes(expected === "asked" ? 1 : 0);
+  });
+
+  it.each([
+    ["yes", [[true]], "asked", "Telemetry enabled"],
+    ["no", [[false]], "asked", "Telemetry disabled"],
+    ["none", [], "asked", "To share usage data: hyperframes telemetry enable"],
+    ["interrupted", [], "interrupted", "Details:"],
+  ])("answer %s saves %j, and that run sends nothing", async (answer, saves, outcome, said) => {
+    vi.stubEnv("HYPERFRAMES_TELEMETRY_REGION", "consent");
+    let saved: typeof disk = {};
+    askTypedYesOrNo.mockImplementationOnce(async () => {
+      saved = { ...disk };
+      return answer;
+    });
+    const client = await loadClient({ telemetryNoticeShown: true, writeLands: true });
+
+    expect(await client.askUsageData()).toBe(outcome);
+    expect([saved.telemetryConsentAsked, saved.telemetryConsentNoticeShown]).toEqual([true, true]);
+    expect(setTelemetryChoice.mock.calls).toEqual(saves);
+    expect(notices.join("\n")).toContain(said);
+    client.resetTelemetryPostureCache();
+    client.trackEvent("cli_command", {});
+    expect(enqueue).not.toHaveBeenCalled();
+    expect(client.showTelemetryNotice()).toBe(false);
+    expect(process.env.HYPERFRAMES_NO_TELEMETRY).toBe("1");
   });
 });

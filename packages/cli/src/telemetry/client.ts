@@ -1,7 +1,10 @@
+import { terminalLines } from "@hyperframes/core/terminal-text";
 import {
+  CONFIG_PATH,
   getIdentityPersistence,
   getIdentityWriteOutcome,
   readConfig,
+  setTelemetryChoice,
   writeConfig,
 } from "./config.js";
 import { getInvocationId } from "./runId.js";
@@ -14,6 +17,7 @@ import { signedInHeygenUsername } from "./signedInUser.js";
 import { heygenUserId } from "../auth/telemetryIdentity.js";
 import { enqueue, type EventProperties } from "./transport.js";
 import { configuredTelemetryStatus, telemetryRuntimeOverride } from "./policy.js";
+import { mayBeBackgroundJob } from "../utils/attendedTerminal.js";
 
 // ---------------------------------------------------------------------------
 // CLI-facing telemetry policy: opt-out checks, system-metadata enrichment, and
@@ -154,6 +158,74 @@ function printCollectedLines(): void {
   );
 }
 
+function printDetailsLine(): void {
+  diag.notice(`  ${c.dim(`Details: ${PRIVACY_PAGE}`)}`);
+  diag.notice();
+}
+
+function printOffUntilYesLines(): void {
+  diag.notice();
+  diag.notice(`  ${c.dim("Usage data is off in your region until you turn it on.")}`);
+  printCollectedLines();
+  diag.notice();
+}
+
+function printEnableLine(): void {
+  diag.notice(`  ${c.dim("To share usage data:")} ${c.accent("hyperframes telemetry enable")}`);
+}
+
+/** The opt-out a person can set, so the canary check and any CLI process this run starts stay silent too. */
+function silenceThisRun(): void {
+  process.env.HYPERFRAMES_NO_TELEMETRY = "1";
+  telemetryEnabled = false;
+}
+
+const ANSWER_WITHIN_MS = 60_000;
+
+/** Where usage data waits for a yes, ask for it once. The caller checks that a person is at the terminal. */
+export async function askUsageData(): Promise<"not_asked" | "asked" | "interrupted"> {
+  if (telemetryRuntimeOverride() !== null) return "not_asked";
+  const config = readConfig();
+  if (config.telemetryConsentAsked) return "not_asked";
+  if (configuredTelemetryStatus(config).source !== "consent_required") return "not_asked";
+  // The shell stops a job started with `&` when it reads the terminal, so the time limit could not end the wait.
+  if (mayBeBackgroundJob()) return "not_asked";
+  config.telemetryConsentAsked = true;
+  config.telemetryConsentNoticeShown = true;
+  // A question that cannot be remembered would come back on every run.
+  if (!writeConfig(config)) return "not_asked";
+  silenceThisRun();
+
+  printOffUntilYesLines();
+  printDetailsLine();
+  diag.notice(
+    "  It shows us which commands fail and which renders are slow on setups like yours, so we know what to fix.",
+  );
+  const { askTypedYesOrNo } = await import("../ui/prompts.js");
+  const answer = await askTypedYesOrNo(
+    "  Share usage data with HeyGen? Type y or n: ",
+    ANSWER_WITHIN_MS,
+  );
+  if (answer === "interrupted") return "interrupted";
+  if (answer === "none") printEnableLine();
+  else saveAnswer(answer === "yes");
+  diag.notice();
+  return "asked";
+}
+
+function saveAnswer(enabled: boolean): void {
+  const result = setTelemetryChoice(enabled);
+  if (result.ok) {
+    const preference = enabled ? c.success("enabled") : c.bold("disabled");
+    diag.notice(`  ${c.success("\u2713")}  Telemetry ${preference}`);
+    return;
+  }
+  diag.notice(
+    `  ${c.error("\u2717")}  Could not persist telemetry preference to ${c.accent(terminalLines(CONFIG_PATH))}`,
+  );
+  diag.notice(`  ${c.dim("Reason:")} ${terminalLines(result.error)}`);
+}
+
 /** Where usage data waits for a yes: say once that it is off and how to turn it on. Sends nothing. */
 function showConsentNotice(): boolean {
   if (telemetryRuntimeOverride() !== null) return false;
@@ -164,13 +236,9 @@ function showConsentNotice(): boolean {
   config.telemetryConsentNoticeShown = true;
   writeConfig(config);
 
-  diag.notice();
-  diag.notice(`  ${c.dim("Usage data is off in your region until you turn it on.")}`);
-  printCollectedLines();
-  diag.notice();
-  diag.notice(`  ${c.dim("To share usage data:")} ${c.accent("hyperframes telemetry enable")}`);
-  diag.notice(`  ${c.dim(`Details: ${PRIVACY_PAGE}`)}`);
-  diag.notice();
+  printOffUntilYesLines();
+  printEnableLine();
+  printDetailsLine();
   return true;
 }
 
@@ -186,10 +254,7 @@ export function showTelemetryNotice(): boolean {
   const config = readConfig();
   if (config.telemetryNoticeShown) return false;
 
-  // Silence this run first, through the same opt-out a person can set, so the
-  // canary check and any CLI process this run starts stay silent with it.
-  process.env.HYPERFRAMES_NO_TELEMETRY = "1";
-  telemetryEnabled = false;
+  silenceThisRun();
   config.telemetryNoticeShown = true;
   writeConfig(config);
 
@@ -202,8 +267,7 @@ export function showTelemetryNotice(): boolean {
   diag.notice(`  ${c.dim("Nothing is sent on this first run. To keep it that way:")}`);
   diag.notice(`  ${c.accent("hyperframes telemetry disable")}`);
   diag.notice(`  ${c.dim("or set HYPERFRAMES_NO_TELEMETRY=1")}`);
-  diag.notice(`  ${c.dim(`Details: ${PRIVACY_PAGE}`)}`);
-  diag.notice();
+  printDetailsLine();
 
   return true;
 }

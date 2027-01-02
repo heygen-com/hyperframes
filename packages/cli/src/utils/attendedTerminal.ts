@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { isAgentDriven } from "../telemetry/agent_runtime.js";
 
 export function envFlagEnabled(name: string, env: NodeJS.ProcessEnv = process.env): boolean {
@@ -22,6 +23,20 @@ export function isUnattended(): boolean {
   if (!isAttendedTerminal() || process.env["HYPERFRAMES_AGENT"] === "1") return true;
   agentDetected ??= isAgentDriven();
   return agentDetected;
+}
+
+export function mayBeBackgroundJob(): boolean {
+  if (process.platform === "win32") return false;
+  try {
+    const state = execFileSync("ps", ["-o", "stat=", "-p", String(process.pid)], {
+      encoding: "utf-8",
+      stdio: ["ignore", "pipe", "ignore"],
+      timeout: 1000,
+    });
+    return !state.includes("+");
+  } catch {
+    return true;
+  }
 }
 
 export function isManagedCloudSandbox(env: NodeJS.ProcessEnv = process.env): boolean {

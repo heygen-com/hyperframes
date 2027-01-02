@@ -907,6 +907,72 @@ describe("CLI lifecycle", () => {
     expect(checkForUpdate).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["at a terminal", ["init"], false, true, "asked", ["question", "command"]],
+    ["interrupted", ["render"], false, true, "interrupted", ["question"]],
+    ["unattended", ["init"], true, true, "asked", ["command"]],
+    ["stderr is not a terminal", ["init"], false, false, "asked", ["command"]],
+    ["--json", ["init", "--json"], false, true, "asked", ["command"]],
+    ["telemetry", ["telemetry"], false, true, "asked", ["command"]],
+    ["feedback", ["feedback"], false, true, "asked", ["command"]],
+  ])("usage data question, %s", async (_, argv, unattended, stderrIsTty, outcome, expected) => {
+    const order: string[] = [];
+    const name = argv[0];
+    vi.stubEnv("HYPERFRAMES_TELEMETRY_REGION", "consent");
+    vi.doMock(`./commands/${name}.js`, () => ({
+      default: {
+        meta: { name },
+        args: { json: { type: "boolean" } },
+        run: () => void order.push("command"),
+      },
+    }));
+    vi.doMock("./utils/attendedTerminal.js", async (original) => ({
+      ...(await original<object>()),
+      isUnattended: () => unattended,
+    }));
+    const launchBackgroundChecks = vi.fn();
+    vi.doMock("./utils/backgroundChecks.js", () => ({ launchBackgroundChecks }));
+    const asks = expected.includes("question");
+    let answer = () => {};
+    const answered = new Promise<void>((resolve) => (answer = resolve));
+    const askUsageData = vi.fn(async () => {
+      if (asks) await answered;
+      order.push("question");
+      return outcome;
+    });
+    mockTelemetry({ askUsageData });
+    const realIsTty = process.stderr.isTTY;
+    process.stderr.isTTY = stderrIsTty;
+    const exitSpy = vi.spyOn(process, "exit").mockImplementation((() => undefined) as never);
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      process.argv = ["node", "cli.ts", ...argv];
+      const ended = import("./cli.js");
+      if (asks) {
+        await vi.waitFor(() => expect(askUsageData).toHaveBeenCalled());
+        await new Promise(setImmediate);
+        expect(order).toEqual([]);
+        answer();
+      }
+      await ended;
+      await vi.dynamicImportSettled();
+      expect(order).toEqual(expected);
+      if (asks) expect(launchBackgroundChecks).not.toHaveBeenCalled();
+      if (outcome === "interrupted") {
+        await vi.waitFor(() => expect(exitSpy).toHaveBeenCalledWith(130));
+        expect(errorSpy).not.toHaveBeenCalled();
+      }
+    } finally {
+      answer();
+      process.stderr.isTTY = realIsTty;
+      errorSpy.mockRestore();
+      exitSpy.mockRestore();
+      vi.doUnmock(`./commands/${name}.js`);
+      vi.doUnmock("./utils/attendedTerminal.js");
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("starts no background check on the run that prints the telemetry notice", async () => {
     const launchBackgroundChecks = vi.fn();
     const printUpdateNotice = vi.fn();

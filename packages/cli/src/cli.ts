@@ -103,6 +103,8 @@ import { closestMatch, closestNames, commandRedirect, fileHint } from "./utils/d
 import { errorBox } from "./ui/format.js";
 import { failureShown, jsonErrorBody, watchOutput, writeJsonFailure } from "./utils/jsonError.js";
 import { isDevMode } from "./utils/env.js";
+import { isUnattended } from "./utils/attendedTerminal.js";
+import { isConsentRegion } from "./media-use/lib/consent-region.mjs";
 import { terminalLines, terminalText } from "@hyperframes/core/terminal-text";
 import {
   CliResultSignal,
@@ -117,6 +119,7 @@ import {
   outputWritten,
   registerRootExitCodeSanitizer,
   registerRootExitRequester,
+  requestCliExit,
   type CommandResult,
 } from "./utils/commandResult.js";
 import { registerRunningCli } from "./utils/runningCli.js";
@@ -290,23 +293,35 @@ let _printStalePinNotice: (() => void) | undefined;
 let _printSkillsUpdateNotice: (() => void) | undefined;
 let telemetryReady: Promise<void> = Promise.resolve();
 let telemetryNoticeRun = false;
+let interruptedAtQuestion = false;
 let stopSending = async () => {};
 
 // `events` is a telemetry-internal beacon: it self-tracks + self-flushes, so it
 // skips the per-command wrapper (no duplicate cli_command, no first-run notice
 // printed into a skill's captured output).
-if (
+const telemetryRun =
   !isHelp &&
   command !== "telemetry" &&
   command !== "events" &&
   command !== "usage" &&
-  command !== "unknown"
-) {
-  telemetryReady = import("./telemetry/index.js").then((mod) => {
+  command !== "unknown";
+// Only a run that may ask about usage data waits for `telemetryReady` before its command starts.
+// `feedback` never asks: the asking run sends nothing, so its report would be dropped right after a yes.
+const mayAskUsageData =
+  telemetryRun &&
+  command !== "feedback" &&
+  !hasJsonFlag &&
+  process.stderr.isTTY === true &&
+  !isUnattended() &&
+  isConsentRegion(process.env);
+if (telemetryRun) {
+  telemetryReady = import("./telemetry/index.js").then(async (mod) => {
     _flushSync = mod.flushSync;
     _trackCliError = mod.trackCliError;
     _trackCommandResult = mod.trackCommandResult;
-    telemetryNoticeRun = mod.showTelemetryNotice() === true;
+    const asked = mayAskUsageData ? await mod.askUsageData() : "not_asked";
+    interruptedAtQuestion = asked === "interrupted";
+    telemetryNoticeRun = asked !== "not_asked" || mod.showTelemetryNotice() === true;
     mod.trackCommand(command, runId);
     if (!mod.shouldTrack()) return mod.dropUnsent();
     mod.incrementCommandCount();
@@ -341,7 +356,9 @@ if (
     // Report any completed auto-install from the previous run first, before
     // kicking off the next check — so the user sees "updated to vX" once and
     // we don't over-print.
-    import("./utils/autoUpdate.js").then((mod) => mod.reportCompletedUpdate()).catch(() => {});
+    Promise.all([import("./utils/autoUpdate.js"), mayAskUsageData ? telemetryReady : undefined])
+      .then(([mod]) => mod.reportCompletedUpdate())
+      .catch(() => {});
 
     import("./utils/updateCheck.js")
       .then(async (mod) => {
@@ -405,8 +422,8 @@ async function finalizeOnce(result: CommandResult): Promise<void> {
   commandFailed ||= exitCode !== 0;
   await telemetryReady.catch(() => {});
   // Render shows every failure it knows (errorBox); lint, diff and the like end non-zero as their answer.
-  if (command === "render" && exitCode !== 0 && !errorReported && !failureShown())
-    sayNoMessage(exitCode);
+  const toldWhy = errorReported || failureShown() || interruptedAtQuestion;
+  if (command === "render" && exitCode !== 0 && !toldWhy) sayNoMessage(exitCode);
   _trackCommandResult?.({
     command,
     success: exitCode === 0 && commandSucceededForTelemetry(),
@@ -711,7 +728,9 @@ async function executeCli(): Promise<void> {
     if (isHelp) await showRequestedUsage(console.log);
     else {
       await rejectUnknownTopLevelCommand();
-      await runCommand(main, { rawArgs: argv });
+      if (mayAskUsageData) await telemetryReady.catch(() => {});
+      if (interruptedAtQuestion) requestCliExit(130);
+      else await runCommand(main, { rawArgs: argv });
     }
   } catch (caught) {
     const error = isCittyError(caught, "E_UNKNOWN_COMMAND")
