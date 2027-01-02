@@ -168,6 +168,7 @@ import { defaultLogger, logErrorStack, type ProducerLogger } from "../logger.js"
 import {
   outputNeedsAlpha,
   outputSupportsPageSideShaderCompositing,
+  staysOnPlainFrames,
   outputUsesH264Pipeline,
   type RenderOutputFormat,
 } from "./render/renderFormat.js";
@@ -3805,6 +3806,7 @@ async function executeRenderPipeline(input: {
     compositionHash = computeCompositionObservabilityHash(compiled.html);
     const composition = compileResult.composition;
     const { deviceScaleFactor, outputWidth, outputHeight } = compileResult;
+    const plainFrames = staysOnPlainFrames(outputFormat, deviceScaleFactor, job.config.motionBlur);
     const { width, height } = composition;
     // Capture the *output* (device-scaled) dimensions for the OOM error path —
     // memory is allocated at output resolution, so the guidance must report the
@@ -5086,8 +5088,8 @@ async function executeRenderPipeline(input: {
       browserGpuMode: resolvedBrowserGpuMode,
       layered: shouldUseLayeredComposite({
         hasHdrContent,
-        hasShaderTransitions: compiled.hasShaderTransitions && !isGif,
-        isPngSequence,
+        hasShaderTransitions: compiled.hasShaderTransitions,
+        plainFrames,
       }),
       parallelStream: isCaptureParallelStreamRouterEnabled(
         cfg.captureOverrides ?? {},
@@ -5492,8 +5494,8 @@ async function executeRenderPipeline(input: {
       !usePageSideCompositingForTransitions &&
       shouldUseLayeredComposite({
         hasHdrContent,
-        hasShaderTransitions: compiled.hasShaderTransitions && !isGif,
-        isPngSequence,
+        hasShaderTransitions: compiled.hasShaderTransitions,
+        plainFrames,
       });
     routePageMotionBlur = pageMotionBlurForRoute({ hasHdrContent, useLayeredComposite });
     const inversionFallback = resolveInversionRetryPlan({
@@ -5682,6 +5684,32 @@ async function executeRenderPipeline(input: {
 
     resetCaptureAttemptProgress(job);
 
+    const framesEncodeInput = (): VideoEncodeInput => ({
+      job,
+      log,
+      outputPath: stagedOutputPath,
+      framesDir,
+      videoOnlyPath,
+      width,
+      height,
+      needsAlpha,
+      captureImageFormat: captureOptions.format ?? "jpeg",
+      isPngSequence,
+      isGif,
+      preset,
+      effectiveQuality,
+      effectiveBitrate,
+      enableChunkedEncode,
+      chunkedEncodeSize,
+      engineConfig: cfg,
+      // Same value the streaming encoder above spreads — the disk and
+      // chunked-concat encoders need an identical GOP lock for HLS.
+      ...deliveryEncoder,
+      abortSignal: executionSignal,
+      assertNotAborted,
+      onProgress,
+    });
+
     // ── Z-ordered multi-layer compositing ─────────────────────────────────
     // Per frame: query all elements' z-order, group into layers (DOM or HDR),
     // composite bottom-to-top in Node.js memory. HDR layers use native
@@ -5711,6 +5739,7 @@ async function executeRenderPipeline(input: {
             compiledDir,
             framesDir,
             videoOnlyPath,
+            writesPngFrames: isPngSequence || isGif,
             width,
             height,
             totalFrames,
@@ -5749,6 +5778,17 @@ async function executeRenderPipeline(input: {
       perfStages.encodeMs = hdrRes.encodeMs;
       perfStages.encoderDrainWaitMs = hdrRes.encoderDrainWaitMs ?? 0;
       videoEncoder = hdrRes.videoEncoder;
+      if (isPngSequence || isGif) {
+        const { hasAudio, audioOutputPath } = await mixedAudio();
+        const encodeRes = await observeRenderStage(
+          observability,
+          "encode",
+          captureStageObservationData({ hasAudio, isPngSequence, isGif }),
+          () => runEncodeStage({ ...framesEncodeInput(), hasAudio, audioOutputPath }),
+        );
+        perfStages.encodeMs += encodeRes.encodeMs;
+        videoEncoder = encodeRes.videoEncoder;
+      }
     } else {
       // ── Standard capture paths (SDR or DOM-only HDR) ──────────────────
       // Streaming encode mode pipes frame buffers directly to FFmpeg stdin,
@@ -6395,31 +6435,7 @@ async function executeRenderPipeline(input: {
         }
         // ── Disk-based capture (original flow) ────────────────────────────
         resetCaptureAttemptProgress(job);
-        const encodeInput: VideoEncodeInput = {
-          job,
-          log,
-          outputPath: stagedOutputPath,
-          framesDir,
-          videoOnlyPath,
-          width,
-          height,
-          needsAlpha,
-          captureImageFormat: captureOptions.format ?? "jpeg",
-          isPngSequence,
-          isGif,
-          preset,
-          effectiveQuality,
-          effectiveBitrate,
-          enableChunkedEncode,
-          chunkedEncodeSize,
-          engineConfig: cfg,
-          // Same value the streaming encoder above spreads — the disk and
-          // chunked-concat encoders need an identical GOP lock for HLS.
-          ...deliveryEncoder,
-          abortSignal: executionSignal,
-          assertNotAborted,
-          onProgress,
-        };
+        const encodeInput = framesEncodeInput();
         // Not under drawElement: its verify failure discards every frame and recaptures.
         const overlap =
           !cfg.useDrawElement &&

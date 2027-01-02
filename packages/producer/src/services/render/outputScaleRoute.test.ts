@@ -31,7 +31,7 @@ describe("assertOutputScaleSupported", () => {
       shouldUseLayeredComposite({
         hasHdrContent: false,
         hasShaderTransitions: true,
-        isPngSequence: false,
+        plainFrames: false,
       });
     const plan = createCapturePlan({
       workerCount: 1,

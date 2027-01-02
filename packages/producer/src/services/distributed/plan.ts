@@ -117,7 +117,7 @@ import {
   validateNoSystemFonts,
 } from "../render/planValidation.js";
 import { snapshotRuntimeEnv } from "../render/runtimeEnvSnapshot.js";
-import { outputNeedsAlpha } from "../render/renderFormat.js";
+import { outputNeedsAlpha, staysOnPlainFrames } from "../render/renderFormat.js";
 import {
   buildSyntheticRenderJob,
   buildPlanVideosJson,
@@ -1074,11 +1074,12 @@ function buildLockedRenderConfig(input: {
 export function chunksBlendShaderTransitions(
   compiled: Pick<CompiledComposition, "hasShaderTransitions">,
   format: DistributedRenderConfig["format"],
+  deviceScaleFactor: number,
 ): boolean {
   return shouldUseLayeredComposite({
     hasHdrContent: false,
     hasShaderTransitions: compiled.hasShaderTransitions,
-    isPngSequence: format === "png-sequence",
+    plainFrames: staysOnPlainFrames(format, deviceScaleFactor),
   });
 }
 
@@ -1497,7 +1498,11 @@ async function compilePlanComposition(
   let transitionFrames: LockedRenderConfig["transitionFrames"];
   try {
     logPlanStage(log, "probe", stageStarted);
-    blendsShaderTransitions = chunksBlendShaderTransitions(probeResult.compiled, config.format);
+    blendsShaderTransitions = chunksBlendShaderTransitions(
+      probeResult.compiled,
+      config.format,
+      deviceScaleFactor,
+    );
     const readTransitionFrames = async (page: CaptureSession["page"]) => {
       try {
         const ranges = await readTransitionRanges(

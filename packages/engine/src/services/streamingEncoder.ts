@@ -753,6 +753,23 @@ export function lowerPriority(current: number): number {
   return current < PRIORITY_BELOW_NORMAL ? PRIORITY_BELOW_NORMAL : PRIORITY_LOW;
 }
 
+/** Writes raw straight-alpha frames as 8-bit RGBA PNGs, `framePattern` being e.g. `frames/frame_%06d.png`. */
+export function spawnPngFrameWriter(
+  framePattern: string,
+  { fps, width, height }: Pick<StreamingEncoderOptions, "fps" | "width" | "height">,
+  signal?: AbortSignal,
+  config?: Partial<Pick<EngineConfig, "ffmpegStreamingTimeout">>,
+): StreamingEncoder {
+  const input = ["-f", "rawvideo", "-pix_fmt", "rgba64le", "-s", `${width}x${height}`];
+  const output = ["-fps_mode", "passthrough", "-c:v", "png", "-pix_fmt", "rgba", "-f", "image2"];
+  const args = [...input, "-framerate", fpsToFfmpegArg(fps), "-i", "-", ...output, "-y"];
+  return spawnFfmpegStream(framePattern, [...args, framePattern], {
+    signal,
+    config,
+    belowNormalPriority: true,
+  });
+}
+
 export function spawnFfmpegStream(
   outputPath: string,
   args: string[],

@@ -33,18 +33,26 @@ describe("chunksBlendShaderTransitions", () => {
     "gives single-pass's answer for every format (shader transitions: %p)",
     (hasShaderTransitions) => {
       for (const format of ["mp4", "mov", "webm", "png-sequence"] as const) {
-        expect(chunksBlendShaderTransitions({ hasShaderTransitions }, format)).toBe(
+        expect(chunksBlendShaderTransitions({ hasShaderTransitions }, format, 1)).toBe(
           shouldUseLayeredComposite({
             hasHdrContent: false,
             hasShaderTransitions,
-            isPngSequence: format === "png-sequence",
+            plainFrames: false,
           }),
         );
       }
     },
   );
 
-  it.each(["mov", "webm"] as const)("blends a transparent %s film's transitions too", (format) => {
-    expect(chunksBlendShaderTransitions({ hasShaderTransitions: true }, format)).toBe(true);
+  it.each(["mov", "webm", "png-sequence"] as const)(
+    "blends a transparent %s film's transitions too",
+    (format) => {
+      expect(chunksBlendShaderTransitions({ hasShaderTransitions: true }, format, 1)).toBe(true);
+    },
+  );
+
+  it("leaves a PNG sequence at another size than the composition's on plain frames", () => {
+    const shaders = { hasShaderTransitions: true };
+    expect(chunksBlendShaderTransitions(shaders, "png-sequence", 0.5)).toBe(false);
   });
 });

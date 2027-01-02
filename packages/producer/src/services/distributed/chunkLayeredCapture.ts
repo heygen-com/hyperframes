@@ -69,6 +69,7 @@ export function runLayeredChunkCapture(input: {
         framesDir: input.framesDir,
         precapturedFramesDir: input.precapturedFramesDir,
         videoOnlyPath: encode.videoOnlyPath,
+        writesPngFrames: encode.isPngSequence,
         width: encode.width,
         height: encode.height,
         totalFrames,

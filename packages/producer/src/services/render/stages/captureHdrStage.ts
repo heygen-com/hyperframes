@@ -51,6 +51,7 @@ import {
   getEncoderPreset,
   initTransparentBackground,
   initializeSession,
+  spawnPngFrameWriter,
 } from "@hyperframes/engine";
 import { spawnCaptureEncoder } from "./captureEncoder.js";
 import { MEDIA_RENDER_ID_ATTR, fpsToNumber } from "@hyperframes/core";
@@ -123,6 +124,8 @@ export interface CaptureHdrStageInput {
   framesDir: string;
   precapturedFramesDir?: string;
   videoOnlyPath: string;
+  /** Frames go to `framesDir` as PNGs for the encode stage, and nothing to `videoOnlyPath`. */
+  writesPngFrames?: boolean;
 
   width: number;
   height: number;
@@ -291,25 +294,33 @@ export async function runCaptureHdrStage(
       });
     }
 
-    hdrEncoder = await spawnCaptureEncoder(
-      videoOnlyPath,
-      {
-        fps: job.config.fps,
-        width,
-        height,
-        codec: preset.codec,
-        useGpu: job.config.useGpu,
-        preset: preset.preset,
-        quality: effectiveQuality,
-        bitrate: effectiveBitrate,
-        ...deliveryEncoder,
-        pixelFormat: preset.pixelFormat,
-        hdr: preset.hdr,
-        rawInputFormat: plan.needsAlpha ? "rgba64le" : "rgb48le",
-      },
-      abortSignal,
-      { ffmpegStreamingTimeout: 3_600_000 },
-    );
+    const encoderConfig = { ffmpegStreamingTimeout: 3_600_000 };
+    hdrEncoder = input.writesPngFrames
+      ? spawnPngFrameWriter(
+          join(framesDir, "frame_%06d.png"),
+          { fps: job.config.fps, width, height },
+          abortSignal,
+          encoderConfig,
+        )
+      : await spawnCaptureEncoder(
+          videoOnlyPath,
+          {
+            fps: job.config.fps,
+            width,
+            height,
+            codec: preset.codec,
+            useGpu: job.config.useGpu,
+            preset: preset.preset,
+            quality: effectiveQuality,
+            bitrate: effectiveBitrate,
+            ...deliveryEncoder,
+            pixelFormat: preset.pixelFormat,
+            hdr: preset.hdr,
+            rawInputFormat: plan.needsAlpha ? "rgba64le" : "rgb48le",
+          },
+          abortSignal,
+          encoderConfig,
+        );
     assertNotAborted();
 
     // ── HDR resource probing + extraction ──────────────────────────────

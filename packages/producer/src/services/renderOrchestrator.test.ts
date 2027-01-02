@@ -2602,17 +2602,17 @@ describe("shouldUseLayeredComposite", () => {
       shouldUseLayeredComposite({
         hasHdrContent: false,
         hasShaderTransitions: true,
-        isPngSequence: false,
+        plainFrames: false,
       }),
     ).toBe(true);
   });
 
-  it("does not route PNG sequence shader renders through the streaming layered compositor", () => {
+  it("keeps a shader render on plain frames where the layered path cannot make it", () => {
     expect(
       shouldUseLayeredComposite({
         hasHdrContent: false,
         hasShaderTransitions: true,
-        isPngSequence: true,
+        plainFrames: true,
       }),
     ).toBe(false);
   });
@@ -2622,7 +2622,7 @@ describe("shouldUseLayeredComposite", () => {
       shouldUseLayeredComposite({
         hasHdrContent: true,
         hasShaderTransitions: false,
-        isPngSequence: false,
+        plainFrames: false,
       }),
     ).toBe(true);
   });

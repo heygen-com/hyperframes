@@ -287,6 +287,7 @@ export type { EncoderOptions, EncodeResult, MuxResult } from "./services/chunkEn
 
 export {
   spawnStreamingEncoder,
+  spawnPngFrameWriter,
   createFrameReorderBuffer,
   createOrderedFrameDrainQueue,
   type StreamingEncoder,
