@@ -124,6 +124,10 @@ function clampPlaybackRate(rate: number): number {
   return Math.max(MIN_PLAYBACK_RATE, Math.min(MAX_PLAYBACK_RATE, rate));
 }
 
+function clampVolume(volume: number): number {
+  return Number.isNaN(volume) ? 1 : Math.max(0, Math.min(1, volume));
+}
+
 class HyperframesPlayer extends HTMLElement {
   static get observedAttributes() {
     return [
@@ -429,7 +433,7 @@ class HyperframesPlayer extends HTMLElement {
         this._applyAudioLock(val !== null);
         break;
       case "volume": {
-        const v = Math.max(0, Math.min(1, parseFloat(val || "1")));
+        const v = clampVolume(parseFloat(val || "1"));
         this._volume = v;
         this._syncVideoAudio();
         this._media.updateVolume(v);
@@ -865,7 +869,7 @@ class HyperframesPlayer extends HTMLElement {
     return this._volume;
   }
   set volume(v: number) {
-    this.setAttribute("volume", String(Math.max(0, Math.min(1, v))));
+    this.setAttribute("volume", String(clampVolume(v)));
   }
 
   get disableClickToPlay() {
