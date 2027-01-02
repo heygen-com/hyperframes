@@ -24,7 +24,7 @@ import {
   type ManagedProcessTerminationReason,
 } from "../utils/managedChildProcess.js";
 import { existsSync, mkdirSync, statSync } from "fs";
-import { dirname } from "path";
+import { dirname, join } from "path";
 
 import {
   type GpuEncoder,
@@ -751,6 +751,26 @@ async function spawnStreamingEncoderOnce(
 export function lowerPriority(current: number): number {
   const { PRIORITY_BELOW_NORMAL, PRIORITY_LOW } = constants.priority;
   return current < PRIORITY_BELOW_NORMAL ? PRIORITY_BELOW_NORMAL : PRIORITY_LOW;
+}
+
+/** Writes raw straight-alpha frames as 8-bit RGBA PNGs, `frame_000001.png` first. */
+export function spawnPngFrameWriter(
+  framesDir: string,
+  { fps, width, height }: Pick<StreamingEncoderOptions, "fps" | "width" | "height">,
+  signal?: AbortSignal,
+  config?: Partial<Pick<EngineConfig, "ffmpegStreamingTimeout">>,
+): StreamingEncoder {
+  const input = ["-f", "rawvideo", "-pix_fmt", "rgba64le", "-s", `${width}x${height}`];
+  const output = ["-fps_mode", "passthrough", "-c:v", "png", "-pix_fmt", "rgba", "-f", "image2"];
+  const args = [...input, "-framerate", fpsToFfmpegArg(fps), "-i", "-", ...output, "-y"];
+  const name = "frame_%06d.png";
+  // FFmpeg reads the whole path as a number pattern, folders included.
+  const pattern = join(framesDir.replaceAll("%", "%%"), name);
+  return spawnFfmpegStream(join(framesDir, name), [...args, pattern], {
+    signal,
+    config,
+    belowNormalPriority: true,
+  });
 }
 
 export function spawnFfmpegStream(

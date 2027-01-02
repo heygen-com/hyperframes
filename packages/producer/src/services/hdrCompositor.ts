@@ -621,9 +621,9 @@ export type CompositeTransfer = HdrTransfer | "srgb";
 export function shouldUseLayeredComposite(options: {
   hasHdrContent: boolean;
   hasShaderTransitions: boolean;
-  isPngSequence: boolean;
+  plainFrames: boolean;
 }): boolean {
-  return options.hasHdrContent || (options.hasShaderTransitions && !options.isPngSequence);
+  return options.hasHdrContent || (options.hasShaderTransitions && !options.plainFrames);
 }
 
 export function resolveCompositeTransfer(

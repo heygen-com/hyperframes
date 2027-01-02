@@ -8,6 +8,16 @@ export function outputSupportsPageSideShaderCompositing(format: RenderOutputForm
   return format === "mp4" || format === "gif" || format === "hls";
 }
 
+/** GIF and PNG sequences take the plain frames where the layered path cannot scale or motion-blur them. */
+export function staysOnPlainFrames(
+  format: RenderOutputFormat,
+  deviceScaleFactor: number,
+  motionBlur?: object,
+): boolean {
+  const writesFrames = format === "gif" || format === "png-sequence";
+  return writesFrames && (deviceScaleFactor !== 1 || motionBlur !== undefined);
+}
+
 /**
  * `mp4` and `hls` share the same opaque H.264/H.265 encode: identical capture
  * mode, encoder preset, and `video-only.mp4` intermediate. Only the delivery

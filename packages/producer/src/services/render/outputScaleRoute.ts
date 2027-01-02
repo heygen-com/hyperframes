@@ -12,7 +12,7 @@ const UNSUPPORTED_REASON: Record<CapturePlan["kind"], string | null> = {
   sdr_disk: null,
   sdr_segmented: null,
   hdr_layered:
-    "the layered compositor, used for HDR content and for shader transitions in webm and mov, " +
+    "the layered compositor, used for HDR content and for shader transitions the page cannot draw itself, " +
     "sizes its layers and its encoder from the composition",
 };
 

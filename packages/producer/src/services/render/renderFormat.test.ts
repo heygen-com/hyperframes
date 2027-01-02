@@ -3,6 +3,7 @@ import {
   outputNeedsAlpha,
   outputSupportsPageSideShaderCompositing,
   outputUsesH264Pipeline,
+  staysOnPlainFrames,
 } from "./renderFormat.js";
 
 describe("outputNeedsAlpha", () => {
@@ -40,6 +41,21 @@ describe("outputSupportsPageSideShaderCompositing", () => {
     expect(outputSupportsPageSideShaderCompositing("webm")).toBe(false);
     expect(outputSupportsPageSideShaderCompositing("mov")).toBe(false);
     expect(outputSupportsPageSideShaderCompositing("png-sequence")).toBe(false);
+  });
+});
+
+describe("staysOnPlainFrames", () => {
+  it("lets GIF and PNG sequences blend at the composition's size only", () => {
+    for (const format of ["gif", "png-sequence"] as const) {
+      expect(staysOnPlainFrames(format, 1)).toBe(false);
+      expect(staysOnPlainFrames(format, 0.5)).toBe(true);
+      expect(staysOnPlainFrames(format, 1, { samples: 4 })).toBe(true);
+    }
+  });
+
+  it("never holds back a video format, which refuses those options by name", () => {
+    for (const format of ["mp4", "hls", "webm", "mov"] as const)
+      expect(staysOnPlainFrames(format, 0.5)).toBe(false);
   });
 });
 

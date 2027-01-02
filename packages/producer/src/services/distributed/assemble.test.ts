@@ -464,6 +464,13 @@ describe("assemble()", () => {
     return planDir;
   };
 
+  it("refuses a chunk whose worker captured a shader transition without blending it", () => {
+    const options = { blendedChunks: new Set([1]) };
+    expect(() =>
+      assertChunksShareCaptureMode(["beginframe", "beginframe", "beginframe"], 3, options),
+    ).toThrow("chunk 1 holds a shader transition but was captured without it (beginframe)");
+  });
+
   it.skipIf(NO_FFMPEG)(
     "joins a chunk that blends a shader transition with chunks captured in another mode",
     async () => {

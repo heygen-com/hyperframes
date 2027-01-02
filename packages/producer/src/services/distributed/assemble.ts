@@ -277,6 +277,16 @@ export function assertChunksShareCaptureMode(
       );
     }
   }
+  const unblended = modes.findIndex(
+    (mode, chunk) => blendedChunks?.has(chunk) && typeof mode === "string" && mode !== "screenshot",
+  );
+  if (unblended !== -1) {
+    throw new MixedCaptureModesError(
+      reported,
+      `chunk ${unblended} holds a shader transition but was captured without it (${modes[unblended]}); ` +
+        "render it again with a worker on the plan's version",
+    );
+  }
   if (reported.length > 1) throw new MixedCaptureModesError(reported);
   if (launchModes) {
     const chunks = chunkCount - (blendedChunks?.size ?? 0);

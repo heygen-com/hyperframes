@@ -98,7 +98,7 @@
   "producer/src/services/distributed/s3ImmutableUpload.ts": 1,
   "producer/src/services/healthWorker.ts": 3,
   "producer/src/services/render/__test_utils__/windowedFrames.ts": 5,
-  "producer/src/transparency-test.ts": 7,
+  "producer/src/transparency-test.ts": 8,
   "renderSetupWorker.ts": 1,
   "server/studioServer.ts": 1,
   "share/publishTransition.ts": 1,

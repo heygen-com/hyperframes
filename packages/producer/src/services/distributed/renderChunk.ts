@@ -1459,8 +1459,9 @@ export async function renderChunk(
       const encodeStarted = Date.now();
       const overlapped = overlap.current;
       overlap.current = null;
-      // The layered capture encoded the chunk as it went.
-      if (!blends) await (overlapped ? overlapped.finish() : runEncodeStage(encodeInput));
+      // The layered capture encoded the chunk as it went; a PNG sequence still has its frames to write.
+      if (!blends || isPngSequence)
+        await (overlapped ? overlapped.finish() : runEncodeStage(encodeInput));
       if (encoder.chunksCarryAudio) {
         const audioScratchPath = `${outputChunkPath}.audio.m4a`;
         // A sub-range muxes the packets it owns as if it were a chunk of its own.

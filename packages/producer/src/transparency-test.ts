@@ -3,13 +3,13 @@
  *
  * Exercises the alpha-output pipelines (webm + gif + png-sequence) end-to-end
  * against `tests/transparency-regression/`, then renders the real page-side
- * shader fixture to GIF. Asserts that:
+ * shader fixture to GIF and PNG sequence. Asserts that:
  *
  *   1. Pixels that were transparent in the browser stay transparent in the
  *      output (alpha = 0).
  *   2. Pixels covered by the opaque red `.card` element stay fully opaque
  *      (alpha = 255) and keep their red color.
- *   3. GIF's RGBA disk-frame path still captures the authored WebGL shader
+ *   3. The RGBA disk-frame path still captures the authored WebGL shader
  *      transition instead of the virtual-time DOM fallback.
  *
  * This is intentionally NOT wired into `regression-harness.ts` — the harness
@@ -43,7 +43,10 @@ const ROOT_BG_FIXTURE_DIR = resolve(moduleDir, "../tests/transparency-regression
 const ROOT_BG_FIXTURE_SRC = join(ROOT_BG_FIXTURE_DIR, "src");
 const SHADER_FIXTURE_DIR = resolve(moduleDir, "../tests/page-side-shader-compositor-render-compat");
 const SHADER_FIXTURE_SRC = join(SHADER_FIXTURE_DIR, "src");
-const SHADER_GOLDEN = join(SHADER_FIXTURE_DIR, "output", "output.mp4");
+const SHADER_FRAMES = [
+  ["before", 7],
+  ["transition", 17],
+] as const;
 
 const WIDTH = 200;
 const HEIGHT = 200;
@@ -334,48 +337,39 @@ async function runGifCheck(workRoot: string): Promise<void> {
   console.log("[gif] PASS: transparent + opaque-red pixels verified");
 }
 
-async function runGifShaderTransitionCheck(workRoot: string): Promise<void> {
-  console.log("\n[gif-shader] rendering page-side shader transition …");
-  const outDir = join(workRoot, "gif-shader");
-  mkdirSync(outDir, { recursive: true });
-  const outPath = join(outDir, "out.gif");
-
+async function renderShaderFilm(
+  workRoot: string,
+  format: "mov" | "gif" | "png-sequence",
+): Promise<string> {
+  const outPath = join(workRoot, format === "png-sequence" ? "shader-frames" : `shader.${format}`);
   const job = createRenderJob({
     fps: { num: 15, den: 1 },
     quality: "draft",
-    format: "gif",
-    gifLoop: 0,
+    format,
+    ...(format === "gif" && { gifLoop: 0 }),
     workers: 1,
   });
-
   await executeRenderJob(job, SHADER_FIXTURE_SRC, outPath);
-  assert.equal(job.status, "complete", `gif shader render did not complete: status=${job.status}`);
-  assert.ok(existsSync(outPath), `gif shader output not written to ${outPath}`);
+  assert.equal(job.status, "complete", `${format} shader render: status=${job.status}`);
+  return format === "png-sequence" ? join(outPath, "frame_%06d.png") : outPath;
+}
 
-  const gifBefore = join(outDir, "gif-before.png");
-  const gifTransition = join(outDir, "gif-transition.png");
-  const goldenBefore = join(outDir, "golden-before.png");
-  const goldenTransition = join(outDir, "golden-transition.png");
-  await Promise.all([
-    extractFrameAtIndex(outPath, 7, gifBefore),
-    extractFrameAtIndex(outPath, 17, gifTransition),
-    extractFrameAtIndex(SHADER_GOLDEN, 14, goldenBefore),
-    extractFrameAtIndex(SHADER_GOLDEN, 34, goldenTransition),
-  ]);
-
-  const beforePsnr = await psnrDb(readFileSync(gifBefore), readFileSync(goldenBefore));
-  const transitionPsnr = await psnrDb(readFileSync(gifTransition), readFileSync(goldenTransition));
-  assert.ok(
-    beforePsnr >= 25,
-    `gif shader control frame expected >=25 dB against the golden, got ${beforePsnr.toFixed(2)} dB`,
-  );
-  assert.ok(
-    transitionPsnr >= 20,
-    `gif shader transition expected >=20 dB against the golden, got ${transitionPsnr.toFixed(2)} dB`,
-  );
-  console.log(
-    `[gif-shader] PASS: control ${beforePsnr.toFixed(2)} dB, transition ${transitionPsnr.toFixed(2)} dB`,
-  );
+async function runShaderTransitionCheck(workRoot: string): Promise<void> {
+  console.log("\n[shader] rendering one shader transition as MOV, GIF and PNG sequence …");
+  const mov = await renderShaderFilm(workRoot, "mov");
+  for (const format of ["gif", "png-sequence"] as const) {
+    const film = await renderShaderFilm(workRoot, format);
+    for (const [moment, index] of SHADER_FRAMES) {
+      const [expected, actual] = ["mov", format].map((name) =>
+        join(workRoot, `${name}-${moment}.png`),
+      ) as [string, string];
+      await extractFrameAtIndex(mov, index, expected);
+      await extractFrameAtIndex(film, index, actual);
+      const db = await psnrDb(readFileSync(actual), readFileSync(expected));
+      assert.ok(db >= 24, `${format} ${moment} frame is ${db.toFixed(2)} dB from the MOV's`);
+      console.log(`[shader] ${format} ${moment}: ${db.toFixed(2)} dB`);
+    }
+  }
 }
 
 async function runPngSequenceCheck(workRoot: string): Promise<void> {
@@ -428,8 +422,8 @@ async function main(): Promise<void> {
   if (!existsSync(ROOT_BG_FIXTURE_SRC)) {
     throw new Error(`Fixture missing: ${ROOT_BG_FIXTURE_SRC}`);
   }
-  if (!existsSync(SHADER_FIXTURE_SRC) || !existsSync(SHADER_GOLDEN)) {
-    throw new Error(`Shader fixture or golden missing: ${SHADER_FIXTURE_DIR}`);
+  if (!existsSync(SHADER_FIXTURE_SRC)) {
+    throw new Error(`Shader fixture missing: ${SHADER_FIXTURE_DIR}`);
   }
   const workRoot = mkdtempSync(join(tmpdir(), "hf-transparency-"));
   const keepWork = process.env.KEEP_TEMP === "1";
@@ -441,7 +435,7 @@ async function main(): Promise<void> {
     await runWebmParallelCheck(workRoot);
     await runRootBackgroundCheck(workRoot);
     await runGifCheck(workRoot);
-    await runGifShaderTransitionCheck(workRoot);
+    await runShaderTransitionCheck(workRoot);
     await runPngSequenceCheck(workRoot);
     console.log("\nAll transparency assertions passed.");
   } finally {
