@@ -237,6 +237,7 @@ export function createControls(
 
   volumeSlider.addEventListener("mousedown", (e) => {
     e.stopPropagation();
+    if (e.button !== 0) return;
     volumeScrubbing = true;
     handleVolumeAt(e.clientX);
   });
@@ -347,6 +348,7 @@ export function createControls(
 
   scrubber.addEventListener("mousedown", (e) => {
     e.stopPropagation();
+    if (e.button !== 0) return;
     startScrub();
     handleScrubAt(e.clientX);
   });
