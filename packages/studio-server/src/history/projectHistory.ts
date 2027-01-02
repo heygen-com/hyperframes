@@ -961,7 +961,13 @@ class Engine {
           await this.storeBytes(bytes);
       }).catch((error) => this.options.onError?.(error));
     };
-    for (const step of waiting) step();
+    for (const step of waiting) {
+      try {
+        step();
+      } catch (error) {
+        this.options.onError?.(error);
+      }
+    }
     this.untilLookedUp = undefined;
     this.lookedUp();
   }

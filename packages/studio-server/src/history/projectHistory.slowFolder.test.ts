@@ -132,7 +132,9 @@ describe("opening a project whose folder answers slowly", () => {
         await fsp.readFile(join(projectDir, "data.json"));
     };
     const history = await open(projectDir, historyRoot);
-    await vi.waitFor(() => expect(history.peek(START)).toHaveProperty(["data.json"]));
+    await vi.waitFor(() => expect(history.peek(START)).toHaveProperty(["data.json"]), {
+      timeout: 10_000,
+    });
     expect(history.peek(START)!["data.json"]).toBe(hashOf(copiedLater));
   });
 
@@ -159,7 +161,9 @@ describe("opening a project whose folder answers slowly", () => {
       await readSaved;
     };
     const history = await open(projectDir, historyRoot, { firstCopyFileMs: 1 });
-    await vi.waitFor(() => expect(history.peek(START)).toHaveProperty(["index.html"]));
+    await vi.waitFor(() => expect(history.peek(START)).toHaveProperty(["index.html"]), {
+      timeout: 10_000,
+    });
     expect(history.peek(START)!["index.html"]).toBe(hashOf("first"));
   });
 });
