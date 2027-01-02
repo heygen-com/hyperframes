@@ -1906,14 +1906,19 @@ function collectSwallowedSeekErrors(): void {
 }
 
 async function drainSwallowedSeekErrors(page: Page, pageErrors: string[]): Promise<void> {
-  const messages = await page
-    .evaluate(
+  // Best-effort: a page that is gone, or answers with something else, has no seek errors to add.
+  let messages: unknown;
+  try {
+    messages = await page.evaluate(
       () =>
         (window as unknown as { __hfSnapshotSeekErrors?: string[] }).__hfSnapshotSeekErrors ?? [],
-    )
-    .catch(() => [] as string[]);
+    );
+  } catch {
+    return;
+  }
+  if (!Array.isArray(messages)) return;
   for (const message of messages) {
-    if (!pageErrors.includes(message)) pageErrors.push(message);
+    if (typeof message === "string" && !pageErrors.includes(message)) pageErrors.push(message);
   }
 }
 
