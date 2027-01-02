@@ -29,7 +29,7 @@ function compositionScopeOf(el: RefResolverEl): RefResolverEl | null {
 }
 
 // By `id` in the clip's own composition, then document-wide by `id`, then `data-composition-id`.
-// The reference grammar allows only `[A-Za-z0-9_.:-]`, so no CSS.escape.
+// The reference grammar allows no quote or backslash, so no CSS.escape.
 function findReferenceTargetEl(
   doc: RefResolverDoc,
   refId: string,

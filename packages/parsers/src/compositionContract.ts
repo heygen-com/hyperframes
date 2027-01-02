@@ -106,7 +106,7 @@ export function parseNumeric(value: string | null | undefined): number | null {
   return Number.isFinite(parsed) ? parsed : null;
 }
 
-const REFERENCE_ID_PATTERN = /^[A-Za-z0-9_.:-]+$/;
+const REFERENCE_ID_PATTERN = /^[\p{L}\p{M}\p{N}_.:-]+$/u;
 
 function isAsciiDigitAt(value: string, index: number): boolean {
   const code = value.charCodeAt(index);
