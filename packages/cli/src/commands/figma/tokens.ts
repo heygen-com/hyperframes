@@ -61,8 +61,8 @@ export async function runTokensImport(
   }
 
   // Styles fallback: metadata only — values resolve at component-import time.
-  // Styles are published from the main file, and Figma rejects a branch key here.
-  const styles = await deps.client.styles(mainFileKey ?? fileKey);
+  const publishedStylesFileKey = mainFileKey ?? fileKey;
+  const styles = await deps.client.styles(publishedStylesFileKey);
   const sidecar: FigmaTokensSidecar = {
     source: { fileKey, version },
     tokens: styles.map((s) => ({
