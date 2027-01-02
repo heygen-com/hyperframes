@@ -1884,9 +1884,7 @@ interface CapturedSnapshots {
   elements?: ReadonlyMap<string, SnapshotFrameElements>;
 }
 
-// Runs in the page before its scripts: the runtime catches seek-time throws
-// (an onUpdate, say) before they reach pageerror, and reports them only to
-// __hf.onSwallowed, so collect the seek ones there for the warning below.
+// Seek throws are caught by the runtime before pageerror; onSwallowed is where they surface.
 function collectSwallowedSeekErrors(): void {
   const win = window as unknown as {
     __hf?: { onSwallowed?: (event: { label: string; error: unknown }) => void };
@@ -1919,8 +1917,6 @@ async function drainSwallowedSeekErrors(page: Page, pageErrors: string[]): Promi
   }
 }
 
-// A script that throws before registering its timeline leaves background-only stills; name it.
-// Already-reported messages stay reported, so a load error recurring on a seek prints once.
 function warnPageErrors(pageErrors: string[], warnings: string[], reported: Set<string>): void {
   for (const message of pageErrors.splice(0)) {
     if (reported.has(message)) continue;
