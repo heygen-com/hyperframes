@@ -37,6 +37,10 @@ describe("composition timing contract", () => {
     ["intro-2", { kind: "reference", refId: "intro-2", offset: 0 }],
     ["intro + nope", null],
     ["Infinity", { kind: "reference", refId: "Infinity", offset: 0 }],
+    ["título + 0.5", { kind: "reference", refId: "título", offset: 0.5 }],
+    ["タイトル", { kind: "reference", refId: "タイトル", offset: 0 }],
+    ["शीर्षक - 1", { kind: "reference", refId: "शीर्षक", offset: -1 }],
+    ["intro x + 1", null],
   ])("parses start expression %s", (raw, expected) => {
     expect(parseStartExpression(raw)).toEqual(expected);
   });
