@@ -181,6 +181,7 @@ describe("setStyle", () => {
       op: "add",
       path: "/elements/hf-title/inlineStyles/fontSize",
       value: "64px",
+      styleIndex: 1,
     });
     const el = parsed.document.querySelector('[data-hf-id="hf-title"]');
     expect(el?.getAttribute("style") ?? "").not.toContain("font-size");

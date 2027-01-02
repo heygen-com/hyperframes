@@ -100,8 +100,11 @@ interface JsonPatchOp {
   op: "add" | "remove" | "replace";
   path: string;   // JSON Pointer (RFC 6901), e.g. "/elements/hf-title/style/color"
   value?: unknown;
+  styleIndex?: number;
 }
 ```
+
+`styleIndex` is set on the undo of a cleared inline style. It records where the declaration stood, because CSS order decides between `margin` and `margin-left`. Store patches whole so undo can put it back in place.
 
 The SDK never emits `move`, `copy`, or `test` ops, and `applyPatches()` ignores them if passed.
 
