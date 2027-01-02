@@ -59,7 +59,7 @@ function negatableFlags(args: ArgsDef | undefined): Set<string> {
 }
 
 // A negative number (`-18`, `-0.5`) is a value: no flag is spelled with digits.
-function isNegativeNumber(tok: string): boolean {
+export function isNegativeNumber(tok: string): boolean {
   return /^-(\d+\.?\d*|\.\d+)$/.test(tok);
 }
 

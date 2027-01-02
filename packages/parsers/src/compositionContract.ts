@@ -448,23 +448,44 @@ function writeTrack(
   attributes.setAttribute(COMPOSITION_ATTRIBUTES.trackIndex, String(trackIndex));
 }
 
+/** Keep single-attribute edits verbatim unless a legacy end needs converting. */
+export function setClipAttribute(
+  attributes: ClipAttributeWriter,
+  name: string,
+  value: string,
+  resolveReferencedDuration?: () => number | null | undefined,
+): void {
+  const { start, duration, derivedEnd } = COMPOSITION_ATTRIBUTES;
+  if ((name !== start && name !== duration) || attributes.getAttribute(derivedEnd) == null) {
+    attributes.setAttribute(name, value);
+    return;
+  }
+  if (name === start) writeClipTiming(attributes, { start: value }, resolveReferencedDuration);
+  else writeClipTiming(attributes, { duration: Number(value) });
+}
+
 /** Write only canonical authored timing and remove derived/legacy source attributes. */
 export function writeClipTiming(
   attributes: ClipAttributeWriter,
   update: ClipTimingUpdate,
+  resolveReferencedDuration?: () => number | null | undefined,
 ): ClipTiming {
   const current = readClipTiming(attributes);
+  const duration =
+    update.duration === undefined && current.duration == null
+      ? (resolveReferencedDuration?.() ?? undefined)
+      : update.duration;
   if (update.start !== undefined) {
     attributes.setAttribute(COMPOSITION_ATTRIBUTES.start, serializeStart(update.start));
   }
-  writeDuration(attributes, update.duration, current);
+  writeDuration(attributes, duration, current);
   writeTrack(attributes, update.trackIndex, current);
   // A legacy end paired with an unresolved reference start cannot be converted
   // to data-duration without a reference resolver. On a duration-omitting edit
   // (for example, moving only the track), preserve that sole duration source
   // instead of canonicalizing it into data loss.
   const preserveUnresolvedLegacyEnd =
-    update.duration === undefined &&
+    duration === undefined &&
     attributes.getAttribute(COMPOSITION_ATTRIBUTES.duration) == null &&
     attributes.getAttribute(COMPOSITION_ATTRIBUTES.derivedEnd) != null &&
     current.duration == null;

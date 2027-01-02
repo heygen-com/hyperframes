@@ -65,6 +65,7 @@ function planSyncEdit(edit: SyncEdit): LinkEditPlan | null {
           type: "attribute",
           property: "start",
           value,
+          resolvedDuration: edit.element.duration,
         });
         return syncCompositionDurationToContent(moved);
       },

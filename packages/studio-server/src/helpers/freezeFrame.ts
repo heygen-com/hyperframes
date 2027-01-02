@@ -2,6 +2,8 @@ import { createHash, randomBytes } from "node:crypto";
 import { ensureHfIds } from "@hyperframes/parsers/hf-ids";
 import { readMediaOffsetSeconds } from "@hyperframes/parsers/media-duration";
 import { resolveRateSpec, sourceTimeAt } from "@hyperframes/core/speed-ramp";
+import { setClipAttribute } from "@hyperframes/core/composition-contract";
+import { updateAnchoredClips } from "@hyperframes/parsers/reference-resolver";
 import { MEDIA_LINK_ATTR as LINK_ATTR, relinkSplitHalves } from "@hyperframes/core/media-link";
 import { clipQueryRoot, retimeClipTweensInScript } from "@hyperframes/parsers/gsap-writer-acorn";
 import { mediaInputArgs } from "./mediaExtensions.js";
@@ -130,15 +132,19 @@ function shiftTracks(
   by: number,
 ): void {
   const moved: string[] = [];
-  for (const el of document.querySelectorAll("[data-start]")) {
+  const shifted: Element[] = [];
+  const clips = document.querySelectorAll("[data-start]");
+  for (const el of clips) {
     if (compositionAround(el) !== composition || !tracks.has(trackOf(el))) continue;
     const start = numberAttr(el, "data-start");
     if (start === null || start < from - EPSILON) continue;
-    el.setAttribute("data-start", String(round3(start + by)));
+    setClipAttribute(el, "data-start", String(round3(start + by)));
+    shifted.push(el);
     const hfId = el.getAttribute("data-hf-id");
     if (el.id) moved.push(`#${el.id}`);
     else if (hfId) moved.push(`[data-hf-id="${hfId}"]`);
   }
+  updateAnchoredClips(document, shifted);
   shiftTweens(document, moved, by);
 }
 
@@ -166,7 +172,7 @@ function growRootToFit(document: Document): void {
     const duration = numberAttr(el, "data-duration");
     if (start !== null && duration !== null) end = Math.max(end, start + duration);
   }
-  if (end > rootDuration + EPSILON) root.setAttribute("data-duration", String(round3(end)));
+  if (end > rootDuration + EPSILON) setClipAttribute(root, "data-duration", String(round3(end)));
 }
 
 const COPIED_PICTURE_ATTRS = ["class", "style", "data-color-grading", "data-color-group"];

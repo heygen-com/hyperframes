@@ -87,7 +87,7 @@ describe("freezeExtractArgs", () => {
 
 const project = `<div data-composition-id="main" data-start="0" data-duration="10">
 <video id="talk" class="clip" src="talk.mp4" data-start="1" data-duration="6" data-media-start="2" data-track-index="0" data-link="L" style="left:10px;clip-path:inset(5px)"></video>
-<img id="later" class="clip" src="x.png" data-start="8" data-duration="1" data-track-index="0">
+<img id="later" class="clip" src="x.png" data-start="8" data-duration="1" data-end="9" data-track-index="0">
 <div id="other" class="clip" data-start="5" data-duration="2" data-track-index="2"></div>
 <audio id="talk-audio" class="clip" src="talk.mp4" data-start="1" data-duration="6" data-media-start="2" data-track-index="1" data-link="L"></audio>
 </div>`;
@@ -146,6 +146,7 @@ describe("applyFreezeFrameToHtml", () => {
     expect(timing(html, "talk-split")).toEqual(["5.2", "3.8"]);
     expect(at(html, "talk-split")?.getAttribute("data-media-start")).toBe("4.2");
     expect(timing(html, "later")).toEqual(["10", "1"]);
+    expect(at(html, "later")?.hasAttribute("data-end")).toBe(false);
     expect(timing(html, "other")).toEqual(["5", "2"]);
   });
 

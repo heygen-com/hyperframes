@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { bundleToSingleHtml } from "@hyperframes/core/compiler";
+import { applySplit, planSplit } from "@hyperframes/core/clip-split";
 import { parseAutomation } from "@hyperframes/core/audio-automation";
 import { parseRateLane, sourceTimeAt, speedPresetLane } from "@hyperframes/core/speed-ramp";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -164,6 +165,88 @@ describe("extendRootDurationIfNeeded", () => {
   });
 });
 
+describe("saved clip timing", () => {
+  const target = { id: "a" };
+  const video = el({ id: "a", tag: "video", duration: 10 });
+  const resize = (source: string) =>
+    buildTimelineResizeTimingPatch(source, target, video, { start: 0, duration: 6 });
+  const move = (source: string) => buildTimelineMoveTimingPatch(source, target, 6, 5);
+
+  it.each([
+    { edit: "resize", tag: "video", duration: 10, apply: resize, start: 0, length: 6 },
+    { edit: "move", tag: "audio", duration: 5, apply: move, start: 6, length: 5 },
+  ])(
+    "saves the new range on $edit and splits that range on reopen",
+    ({ tag, duration, apply, start, length }) => {
+      const original = `<${tag} id="a" data-start="0" data-duration="${duration}" data-end="${duration}"></${tag}>`;
+      const saved = apply(original);
+      expect(saved).not.toContain("data-end=");
+      const doc = new DOMParser().parseFromString(saved, "text/html");
+      const left = doc.getElementById("a")!;
+      const plan = planSplit(left, start + 2);
+      if ("refusal" in plan) throw new Error(plan.refusal);
+      const { rightHalf } = applySplit(doc, plan);
+      expect(
+        [left, rightHalf].map((node) => [
+          node.getAttribute("data-start"),
+          node.getAttribute("data-duration"),
+          node.getAttribute("data-end"),
+        ]),
+      ).toEqual([
+        [String(start), "2", null],
+        [String(start + 2), String(length - 2), null],
+      ]);
+    },
+  );
+
+  it("keeps references in the other scene untouched when IDs repeat", () => {
+    const scene = (name: string) =>
+      '<div data-composition-id="' +
+      name +
+      '">' +
+      '<video id="a" data-start="0" data-duration="10"></video>' +
+      '<audio data-start="a" data-duration="5" data-end="15"></audio></div>';
+    const saved = resize(scene("one") + scene("two"));
+    expect(saved).toContain(scene("two"));
+    expect(saved.match(/data-end=/g)).toHaveLength(1);
+  });
+
+  it("discards a voice's derived end when splitting its anchor", () => {
+    const html =
+      '<video id="a" data-start="0" data-duration="10"></video>' +
+      '<audio data-start="a" data-duration="2" data-end="12"></audio>';
+    const doc = new DOMParser().parseFromString(html, "text/html");
+    const plan = planSplit(doc.getElementById("a")!, 4);
+    if ("refusal" in plan) throw new Error(plan.refusal);
+    applySplit(doc, plan);
+    expect(doc.querySelector("audio")?.getAttribute("data-end")).toBeNull();
+  });
+
+  it("keeps the length of a voice anchored to the edited clip", () => {
+    const unchanged =
+      '<audio data-start="a" data-end="19"></audio>' +
+      '<audio data-start="0" data-duration="3" data-end="3"></audio>';
+    const source =
+      '<video id="a" data-start="0" data-duration="10"></video>' +
+      '<audio id="voice" data-start="a" data-duration="5" data-end="15"></audio>' +
+      unchanged;
+    expect(resize(source)).toContain(
+      '<audio id="voice" data-start="a" data-duration="5"></audio>' + unchanged,
+    );
+  });
+
+  it("keeps a length given only by the old end when moving past it", () => {
+    const voice = '<audio id="a" data-start="1" data-end="6"></audio>';
+    expect(move(voice)).toBe('<audio id="a" data-start="6" data-duration="5"></audio>');
+  });
+
+  it("keeps the existing source edits byte for byte without an end", () => {
+    const source = `<video id='a'  data-layer='4' data-start="0" data-duration="10" title="old data-end='9'"></video>`;
+    expect(move(source)).toBe(source.replace('start="0"', 'start="6"'));
+    expect(resize(source)).toBe(source.replace('duration="10"', 'duration="6"'));
+  });
+});
+
 describe("buildTimelineMoveTimingPatch", () => {
   it.each([
     { root: ' data-duration="20"', length: 'data-composition-id="c" data-duration="8"' },
@@ -183,6 +266,13 @@ describe("buildTimelineMoveTimingPatch", () => {
         parse.mockRestore();
       }
     },
+  );
+});
+
+it("uses the clip's resolved length when moving away from a reference start", () => {
+  const original = '<audio id="voice" data-start="intro" data-end="6"></audio>';
+  expect(applyTimelineMoveAttributes(original, { id: "voice" }, 7, 5)).toBe(
+    '<audio id="voice" data-start="7" data-duration="5"></audio>',
   );
 });
 
