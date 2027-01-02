@@ -19,6 +19,7 @@ const PHASE_LABELS = {
   settle: "waiting for the page to be ready",
   samples: "checking samples",
   analysis: "analyzing the samples",
+  sceneStarts: "timing slow scene starts",
   overlap: "running the overlap pass",
   crops: "capturing finding crops",
   frames: "capturing finding frames",

@@ -9,6 +9,160 @@ Recent HyperFrames releases, including user-facing features, fixes, and migratio
 {/* New release entries are prepended by `bun run changelog:draft <version> --write`. */}
 
 <Update
+  label="HyperFrames v0.10.86"
+  description="Released - 2027-01-01"
+  tags={["Release", "CLI", "Skills", "Catalog"]}
+>
+Exported videos match the preview in more cases, grouping and gradients in Studio keep what you made, and imported Figma designs keep more of their look.
+
+## Export
+
+- A video in a card that crops its content stays cropped in the export. ([6c2f817f15](https://github.com/heygen-com/hyperframes/commit/6c2f817f154645f69601c82782fcf8e87e2bfb21), [#11352](https://github.com/heygen-com/hyperframes/pull/11352))
+- A flipped video card hides its back in the export. ([c2631460c0](https://github.com/heygen-com/hyperframes/commit/c2631460c02d76ba41756b9d29fd6f7796faf5fc), [#11350](https://github.com/heygen-com/hyperframes/pull/11350))
+- Page styles for `img` no longer resize videos in the export. ([1b58bdbc38](https://github.com/heygen-com/hyperframes/commit/1b58bdbc3899666b29df7425035fd9df0588395c), [#11346](https://github.com/heygen-com/hyperframes/pull/11346))
+- A video whose file is chosen through a `<source>` variable plays the chosen file's sound, once. ([132a83b8fc](https://github.com/heygen-com/hyperframes/commit/132a83b8fc115906a55c653a31ca16240d25a1d4), [#11038](https://github.com/heygen-com/hyperframes/pull/11038))
+- A page that starts with a comment renders with its own layout and background. ([7bd3fdd443](https://github.com/heygen-com/hyperframes/commit/7bd3fdd4435d363d0abbd973fa922eca0facb134), [#11067](https://github.com/heygen-com/hyperframes/pull/11067))
+- `--resume` no longer reuses segments made by an older HyperFrames version, and no longer drops good ones when your own project's version changes. ([9eb349c5dd](https://github.com/heygen-com/hyperframes/commit/9eb349c5dd8cef9ca1b258c1d82e25969b048c52), [#11294](https://github.com/heygen-com/hyperframes/pull/11294))
+- In split renders, a cut-short sound track is refused, and long ones no longer load into memory whole. ([8ec134b9fb](https://github.com/heygen-com/hyperframes/commit/8ec134b9fba82dba1aebdf79ddca9294982967b8), [#11275](https://github.com/heygen-com/hyperframes/pull/11275))
+- Quoted CSS image paths with brackets or the other kind of quote, such as `url("photo (1).png")`, work in sub-compositions. ([871057d253](https://github.com/heygen-com/hyperframes/commit/871057d253e35c28b66082717dfb49ccb37e9592), [#7481](https://github.com/heygen-com/hyperframes/pull/7481))
+- Saving a downloaded Google font no longer freezes the program, and a font that cannot be saved is still used. ([24cd5ce3b4](https://github.com/heygen-com/hyperframes/commit/24cd5ce3b4a0ee048e7b8c3d5ac8170efda2270b), [#11387](https://github.com/heygen-com/hyperframes/pull/11387))
+
+## Studio
+
+- Editing a gradient no longer replaces gradients the panel can't hold. Those now show without controls, and the panel points to the Code tab. ([848168a396](https://github.com/heygen-com/hyperframes/commit/848168a39657f8abba1e3f8b70a250b7b135d9df), [#11342](https://github.com/heygen-com/hyperframes/pull/11342))
+- The gradient strip shows its own colors up to the edge. ([ef0547fe27](https://github.com/heygen-com/hyperframes/commit/ef0547fe2781e0638bcbc7d31df343ffc00ed5cf), [#11379](https://github.com/heygen-com/hyperframes/pull/11379))
+- Grouping keeps elements where they are. ([445896a674](https://github.com/heygen-com/hyperframes/commit/445896a67450d12f027e81ed60c911072a216694), [#11338](https://github.com/heygen-com/hyperframes/pull/11338))
+- Ungrouping a group that was moved leaves its elements in place. ([fe35881c0c](https://github.com/heygen-com/hyperframes/commit/fe35881c0c9582b7e80a8501420d8ec9dd5bb944), [#11340](https://github.com/heygen-com/hyperframes/pull/11340))
+- A freeze frame also pushes later scenes on the same track. ([7e6bff46e7](https://github.com/heygen-com/hyperframes/commit/7e6bff46e766c49b93f0dbb55bf3807abf5c4f3c), [#11354](https://github.com/heygen-com/hyperframes/pull/11354))
+- New animations play once in scripts that end with a loop. ([4b48517b94](https://github.com/heygen-com/hyperframes/commit/4b48517b94144a31ecfffc6400e4ee59b102832d), [#11344](https://github.com/heygen-com/hyperframes/pull/11344))
+- "Unroll to edit" keeps each animation's delay. ([1a21592f82](https://github.com/heygen-com/hyperframes/commit/1a21592f82ba602df5dc68b377724981505dcb61), [#11324](https://github.com/heygen-com/hyperframes/pull/11324))
+- In the SDK, undo puts a deleted element back in its exact place, text around it included. ([119d7c6663](https://github.com/heygen-com/hyperframes/commit/119d7c6663dd393987cb38bb1b5bfbfce0e7e355), [#11358](https://github.com/heygen-com/hyperframes/pull/11358))
+- Fonts named in Korean or Japanese load, search and import under their own name. ([8fcb635c2a](https://github.com/heygen-com/hyperframes/commit/8fcb635c2a567bec37d24447e23024c9dd6a9f7e), [#10908](https://github.com/heygen-com/hyperframes/pull/10908))
+- Renaming an asset, naming a group and sending feedback no longer react to keys meant for a Chinese, Japanese or Korean input method. ([f3f553996f](https://github.com/heygen-com/hyperframes/commit/f3f553996f837dbd024308e0a6bc4c4d289f09e7), [#11315](https://github.com/heygen-com/hyperframes/pull/11315))
+- Ids such as `music_2` and `upbeat_music` count as music. ([d72c31a20f](https://github.com/heygen-com/hyperframes/commit/d72c31a20f66fc18d303d598aef45b52656356eb), [#11138](https://github.com/heygen-com/hyperframes/pull/11138))
+- Adding a keyframe works on animations whose step lengths don't add up to a round number. ([03e9f24445](https://github.com/heygen-com/hyperframes/commit/03e9f244456be6ad9209686ba5cadf7a7e66f466), [#11095](https://github.com/heygen-com/hyperframes/pull/11095))
+
+## Command line
+
+- `render` with a browser already available no longer waits while another process installs Chrome. ([b458ab34d1](https://github.com/heygen-com/hyperframes/commit/b458ab34d1acc6dd497383ac9dd2ccfca9172247), [#11382](https://github.com/heygen-com/hyperframes/pull/11382))
+- A Chrome install keeps its lock until it is done, so a second install or a cleanup cannot remove a download in progress. ([ff7d957bfd](https://github.com/heygen-com/hyperframes/commit/ff7d957bfd95ed63b65daa2157dfa7e9065db768), [#11384](https://github.com/heygen-com/hyperframes/pull/11384))
+- `check` is faster on films with long still stretches. ([e797a9f684](https://github.com/heygen-com/hyperframes/commit/e797a9f6846c4124bb9d648eeed5809e108f9a44), [#11374](https://github.com/heygen-com/hyperframes/pull/11374))
+- `check` no longer stops early on films with many slow scenes. ([2df1892c53](https://github.com/heygen-com/hyperframes/commit/2df1892c53199967693e008f52959f229a88d1c1), [#11266](https://github.com/heygen-com/hyperframes/pull/11266))
+- `check --at` refuses times that are not seconds. ([f55aabbf2a](https://github.com/heygen-com/hyperframes/commit/f55aabbf2ae393e0d061457c93f77d264015c054), [#11135](https://github.com/heygen-com/hyperframes/pull/11135))
+- A repeated `snapshot` answers without waiting for Chrome to close. ([d8bbc242df](https://github.com/heygen-com/hyperframes/commit/d8bbc242df97bf829cd5a220beaa37955ca98b8f), [#11273](https://github.com/heygen-com/hyperframes/pull/11273))
+- `timeline move` lines a clip up with a clip in another file at the right time. ([876bbf6d5b](https://github.com/heygen-com/hyperframes/commit/876bbf6d5b986799b5e4948df036964d6932218e), [#11348](https://github.com/heygen-com/hyperframes/pull/11348))
+- `timeline apply` reads numbers in a plan instead of ignoring them. ([adf5400330](https://github.com/heygen-com/hyperframes/commit/adf54003307833f3e07aca11cd8450967c88f555), [#11356](https://github.com/heygen-com/hyperframes/pull/11356))
+- `timeline` shows the length of clips that name their file in a `<source>` child. ([83a7a422e1](https://github.com/heygen-com/hyperframes/commit/83a7a422e174c368598be6e0baaa8c36ad271eef), [#11206](https://github.com/heygen-com/hyperframes/pull/11206))
+- `info` still reports on a project when a link in it is broken. ([f415b3b8e6](https://github.com/heygen-com/hyperframes/commit/f415b3b8e66194b7bebc489a68c48a383b89c278), [#11136](https://github.com/heygen-com/hyperframes/pull/11136))
+- `--no-` in front of an option that is not on or off is refused. ([9d2bd5bf57](https://github.com/heygen-com/hyperframes/commit/9d2bd5bf57f4be26c9f052bcc2959716703e025c), [#11198](https://github.com/heygen-com/hyperframes/pull/11198))
+- Image and page names written in any script are kept. ([5dd4e2c0ff](https://github.com/heygen-com/hyperframes/commit/5dd4e2c0ff69a2f880620d50c8eefa47c62147f1), [#11291](https://github.com/heygen-com/hyperframes/pull/11291))
+- `beats` uses less memory on long tracks. ([e1ee130122](https://github.com/heygen-com/hyperframes/commit/e1ee130122fff5580ec9215038b9671c5a4b579a), [#11245](https://github.com/heygen-com/hyperframes/pull/11245))
+- Reading rhythm and pitch uses less memory on long tracks. ([22f66738d1](https://github.com/heygen-com/hyperframes/commit/22f66738d1f028aae29ed801204b9c686ff67977), [#11246](https://github.com/heygen-com/hyperframes/pull/11246))
+- Local model commands run without going through a shell. ([abcc266ca8](https://github.com/heygen-com/hyperframes/commit/abcc266ca8092066fcbaaaec44191d80e6f6cd0b), [#11318](https://github.com/heygen-com/hyperframes/pull/11318))
+- Error messages for cloud downloads leave out the query string of the address. ([f88c6f85e9](https://github.com/heygen-com/hyperframes/commit/f88c6f85e913bd0b6ccb18721b43171a9d68dc89), [#11321](https://github.com/heygen-com/hyperframes/pull/11321))
+- Downloads refuse more reserved IPv6 addresses. ([39d029f490](https://github.com/heygen-com/hyperframes/commit/39d029f4906d7124ce1f41e3941e0f363be4e1bc), [#11320](https://github.com/heygen-com/hyperframes/pull/11320))
+
+## Lint and sync
+
+- Scripts may compare `currentTime` and `muted`. ([010bcf21d6](https://github.com/heygen-com/hyperframes/commit/010bcf21d60a6ec30d92c62e7f8438060615e582), [#11069](https://github.com/heygen-com/hyperframes/pull/11069))
+- `text-transform` and `fill-opacity` are no longer read as `transform` and `opacity`. ([ad43eea6e7](https://github.com/heygen-com/hyperframes/commit/ad43eea6e716fac8f17712d518669482fae9eae1), [#11127](https://github.com/heygen-com/hyperframes/pull/11127))
+- CSS rules with a comment above them are read. ([3459e04cf2](https://github.com/heygen-com/hyperframes/commit/3459e04cf21baa5703c4a6d06316920e2a178d86), [#11129](https://github.com/heygen-com/hyperframes/pull/11129))
+- Timeline registrations that are commented out are ignored. ([5ccb49de4e](https://github.com/heygen-com/hyperframes/commit/5ccb49de4e9645cea378a0d4bdff72f5aa407cd8), [#11130](https://github.com/heygen-com/hyperframes/pull/11130))
+- A timeline registry written as an object counts as a source for the duration. ([f75538e25b](https://github.com/heygen-com/hyperframes/commit/f75538e25bbd70628a1079d68cce1ea90b1fa4a9), [#11131](https://github.com/heygen-com/hyperframes/pull/11131))
+- Clip starts given relative to another clip are resolved when sync is checked and repaired. ([80b8e8ba9b](https://github.com/heygen-com/hyperframes/commit/80b8e8ba9bf7c47df2fb1ad2790a3f93ac7b1881), [#11046](https://github.com/heygen-com/hyperframes/pull/11046))
+
+## Figma import
+
+- Imported layers keep their solid borders. ([d552afea5d](https://github.com/heygen-com/hyperframes/commit/d552afea5d7bc10cff9da0dff209b19b0e399736), [#11325](https://github.com/heygen-com/hyperframes/pull/11325))
+- Imported text keeps its line breaks and alignment. ([907f90b1fc](https://github.com/heygen-com/hyperframes/commit/907f90b1fc82d0765d1ce371f1fc7a5a9bd4abda), [#11277](https://github.com/heygen-com/hyperframes/pull/11277))
+- Imported box shadows keep their spread. ([9949e8091d](https://github.com/heygen-com/hyperframes/commit/9949e8091d906fbf4128ce71e4ca0ac0742e500c), [#11297](https://github.com/heygen-com/hyperframes/pull/11297))
+- Imported frames keep corners that differ from each other. ([2a5fa8f746](https://github.com/heygen-com/hyperframes/commit/2a5fa8f7461035e231a99bd2c57d6c80481f7ad8), [#11296](https://github.com/heygen-com/hyperframes/pull/11296))
+- Layers are linked to the variable they are bound to. ([38d2bb94cc](https://github.com/heygen-com/hyperframes/commit/38d2bb94ccdab781b7028149b67874c6b43eda7d), [#11330](https://github.com/heygen-com/hyperframes/pull/11330))
+
+## Catalog and skills
+
+- Inline Highlight marks every line of a phrase that wraps. ([afe2a069c2](https://github.com/heygen-com/hyperframes/commit/afe2a069c233e94e6c66ba21b8512650e584ba16), [#11146](https://github.com/heygen-com/hyperframes/pull/11146))
+- The Inline Highlight demo follows its tint. ([a9d73df57f](https://github.com/heygen-com/hyperframes/commit/a9d73df57f752af80be386628ae7ca81bcc885eb), [#11147](https://github.com/heygen-com/hyperframes/pull/11147))
+- Strikethrough Replace strikes the whole first word. ([e68763828a](https://github.com/heygen-com/hyperframes/commit/e68763828aa7d7dfb61085fba90cb3f6c4a4d063), [#11145](https://github.com/heygen-com/hyperframes/pull/11145))
+- Chat typing and avatars keep emoji whole. ([1c0f524e22](https://github.com/heygen-com/hyperframes/commit/1c0f524e22958bf50fad820b88346273db0101ea), [#11188](https://github.com/heygen-com/hyperframes/pull/11188))
+- The Vignelli starter's 62% scene stays clear of the red bar and the captions. ([f746940e7e](https://github.com/heygen-com/hyperframes/commit/f746940e7ea5a25228d6b6e67555a53e29f0b9ae), [#11077](https://github.com/heygen-com/hyperframes/pull/11077))
+- Saving audio with the media skill keeps newer edits and complete recordings. ([999e128b2f](https://github.com/heygen-com/hyperframes/commit/999e128b2f5bfad661abbc31109bba43262f1fc9), [#11305](https://github.com/heygen-com/hyperframes/pull/11305))
+
+## Cloud rendering
+
+- On AWS Lambda, a bucket name given without a path is checked before it is compared with the allowed ones. ([12c6b2c8f0](https://github.com/heygen-com/hyperframes/commit/12c6b2c8f08049961881cc195780d255812432e3), [#11323](https://github.com/heygen-com/hyperframes/pull/11323))
+
+## For contributors
+
+- CI plays both starter projects in Chrome and fails when one does not play. ([c0bbaa3378](https://github.com/heygen-com/hyperframes/commit/c0bbaa3378f49d4e98899d44aa98d01d72a2ba69), [#11376](https://github.com/heygen-com/hyperframes/pull/11376))
+- A check fails when an installable skill is over 5 MB. ([867d8934b7](https://github.com/heygen-com/hyperframes/commit/867d8934b75c9e68930372dff6af028aa9ebd692), [#11328](https://github.com/heygen-com/hyperframes/pull/11328))
+- The SDK's browser tests find the Chrome installed on the system. ([fc432fcf74](https://github.com/heygen-com/hyperframes/commit/fc432fcf74e412c4b86f7f32dd6f01c092f63a88), [#11333](https://github.com/heygen-com/hyperframes/pull/11333))
+
+## Docs
+
+- The `snapshot` reference gives the real defaults of `--timeout` and `--proxy`. ([85b2e4269a](https://github.com/heygen-com/hyperframes/commit/85b2e4269a6dc3c41bacd02e751e3bc44a3e7250), [#11096](https://github.com/heygen-com/hyperframes/pull/11096))
+
+[View the full commit range](https://github.com/heygen-com/hyperframes/compare/v0.10.85...v0.10.86).
+</Update>
+
+<Update
+  label="HyperFrames v0.10.85"
+  description="Released - 2026-12-31"
+  tags={["Release", "CLI", "Skills", "Catalog"]}
+>
+On Windows, preview no longer misses saves when many files change at once. Installing every skill no longer copies the docs folder.
+
+## Preview
+
+- On Windows, preview no longer misses saves when many files change at once. Before, an open tab could keep showing the old version. ([55c9292a83](https://github.com/heygen-com/hyperframes/commit/55c9292a833dfe36bfc8c906b252c5450185b479), [#11329](https://github.com/heygen-com/hyperframes/pull/11329))
+- On Windows, preview also notices files saved, deleted or renamed while it is starting up. This gap was found by reading the code and simulating it, and was not measured on Windows. ([e988adeedc](https://github.com/heygen-com/hyperframes/commit/e988adeedce2405a4b464cc926f246ccdea631b6), [#11332](https://github.com/heygen-com/hyperframes/pull/11332))
+
+## Skills
+
+- Installing every skill with `npx skills add` copies about 5 MB instead of about 140 MB. The docs folder no longer comes along. ([f510304a88](https://github.com/heygen-com/hyperframes/commit/f510304a888d27b398961cc56b4cbf02e3c05255), [#11327](https://github.com/heygen-com/hyperframes/pull/11327))
+
+## Docs and catalog
+
+- Catalog pages that only have a recorded clip show their clip, install command and code again. ([94bbc8d97f](https://github.com/heygen-com/hyperframes/commit/94bbc8d97f8870dcab361821a6e9a3b9d60bc3be), [#11313](https://github.com/heygen-com/hyperframes/pull/11313))
+- Copy-paste examples in the catalog keep apostrophes in their default values. ([87c38af42a](https://github.com/heygen-com/hyperframes/commit/87c38af42a5fd093db01f893347548504372e987), [#11317](https://github.com/heygen-com/hyperframes/pull/11317))
+- The Chat Thread default messages show a plain apostrophe. ([fac922613e](https://github.com/heygen-com/hyperframes/commit/fac922613eaec94df92d3f48b697bea54fc1c4c5), [#11312](https://github.com/heygen-com/hyperframes/pull/11312))
+- The determinism page says which frames can still differ between renders. ([28237ed7e8](https://github.com/heygen-com/hyperframes/commit/28237ed7e82f60b412720f2ec8e76fe97b20c9ff), [#11311](https://github.com/heygen-com/hyperframes/pull/11311))
+- The generated catalog pages are up to date with the registry. ([b091a57706](https://github.com/heygen-com/hyperframes/commit/b091a57706427a78f4cd726f586db7e374536c82), [#11316](https://github.com/heygen-com/hyperframes/pull/11316))
+
+[View the full commit range](https://github.com/heygen-com/hyperframes/compare/v0.10.84...v0.10.85).
+</Update>
+
+<Update
+  label="HyperFrames v0.10.84"
+  description="Released - 2026-12-31"
+  tags={["Release", "Studio", "CLI", "Player", "Engine"]}
+>
+More commands leave your source files intact. In Studio, undoing an edit leaves another writer's change in place.
+
+## Files
+
+- Capturing a local page, transcription, background removal and media generation no longer replace the page, recording or media you give them. ([b850db437e](https://github.com/heygen-com/hyperframes/commit/b850db437ef90292cf2a84c7e74907497e09881d), [#11288](https://github.com/heygen-com/hyperframes/pull/11288))
+- Cloud render downloads, `measure frames` and `measure events` no longer replace your page, clips or source video. ([9f653559d0](https://github.com/heygen-com/hyperframes/commit/9f653559d0bc327d5f33e9bdb93ea06bb1ac2d4a), [#11289](https://github.com/heygen-com/hyperframes/pull/11289))
+
+## Studio and preview
+
+- After a file is saved many times, undoing an edit no longer undoes another writer's change along with it. ([6f772b0ed6](https://github.com/heygen-com/hyperframes/commit/6f772b0ed6e3c4949eace28a72cbf2607d67f053), [#11304](https://github.com/heygen-com/hyperframes/pull/11304))
+- Preview no longer reports drift when a video that plays from its first frame loops. ([c9e34e0aa3](https://github.com/heygen-com/hyperframes/commit/c9e34e0aa3d8e461f503fcfdc628a722b8eef3c5), [#11307](https://github.com/heygen-com/hyperframes/pull/11307))
+
+## Rendering
+
+- When Chrome captures with BeginFrame, it redraws each changed tile whole, as screenshot capture already does. Fewer frames differ between renders. ([fc0454cbdf](https://github.com/heygen-com/hyperframes/commit/fc0454cbdfb4ee45fcb635747dcab0e52152d846), [#11308](https://github.com/heygen-com/hyperframes/pull/11308))
+
+## Docs, builds and tests
+
+- Interactive catalog previews on the docs site load in current player versions again. ([222131bce5](https://github.com/heygen-com/hyperframes/commit/222131bce54207a36b24f393a3323dc616b210f2), [#11306](https://github.com/heygen-com/hyperframes/pull/11306))
+- The docs catalog pages and previews are regenerated from the current registry. ([0a4e9f54e1](https://github.com/heygen-com/hyperframes/commit/0a4e9f54e12448b0d9e22de4dd6093311ac2f4b8), [#10718](https://github.com/heygen-com/hyperframes/pull/10718))
+- An engine test now passes in any order. ([0a49bfbf7d](https://github.com/heygen-com/hyperframes/commit/0a49bfbf7d9ae8bfc3f9c3aea8672060382e93d0), [#11309](https://github.com/heygen-com/hyperframes/pull/11309))
+
+[View the full commit range](https://github.com/heygen-com/hyperframes/compare/v0.10.83...v0.10.84).
+</Update>
+
+<Update
   label="HyperFrames v0.10.83"
   description="Released - 2026-12-30"
   tags={["Release", "Studio", "CLI", "Player", "Engine"]}
@@ -5843,7 +5997,7 @@ The Volume control in Studio now changes the whole clip, a paused video shows th
 
 ## Fixes
 
-- **Scripts:** Release:prepare refuses a baseline that skips a release whose tag this clone lacks ([f3626e97c](https://github.com/heygen-com/hyperframes/commit/f3626e97c34f18412a089d79a027bd126d8d4dbc)).
+- **Scripts:** Release:prepare refuses a baseline that skips a release whose tag this clone lacks ([1ec03c4e1](https://github.com/heygen-com/hyperframes/commit/1ec03c4e190fb7262c8ad65884dfd576a81f1ebd), [#7594](https://github.com/heygen-com/hyperframes/pull/7594)).
 - **Studio:** A preview reload survives its pane unmounting mid-load ([5a3e46235](https://github.com/heygen-com/hyperframes/commit/5a3e46235fe1f749006af6bacae01c684f2866ca), [#7590](https://github.com/heygen-com/hyperframes/pull/7590)).
 - **Core:** Show a paused video frame with the same color as the playing video on Mac ([303a4c477](https://github.com/heygen-com/hyperframes/commit/303a4c47710a90876e788e47e0fb68615302d12c), [#7584](https://github.com/heygen-com/hyperframes/pull/7584)).
 - **Studio:** The Volume control changes the whole clip, fades included ([245904d55](https://github.com/heygen-com/hyperframes/commit/245904d55a916d5dc6b186dd90790c6e10a74c13), [#7587](https://github.com/heygen-com/hyperframes/pull/7587)).

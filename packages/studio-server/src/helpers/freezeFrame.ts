@@ -119,10 +119,19 @@ function spans(el: Element, time: number): boolean {
   return time > start + EPSILON && time < start + duration - EPSILON;
 }
 
-function shiftTracks(document: Document, tracks: Set<number>, from: number, by: number): void {
+const compositionAround = (el: Element): Element | null =>
+  el.parentElement?.closest("[data-composition-id]") ?? null;
+
+function shiftTracks(
+  document: Document,
+  composition: Element | null,
+  tracks: Set<number>,
+  from: number,
+  by: number,
+): void {
   const moved: string[] = [];
   for (const el of document.querySelectorAll("[data-start]")) {
-    if (el.hasAttribute("data-composition-id") || !tracks.has(trackOf(el))) continue;
+    if (compositionAround(el) !== composition || !tracks.has(trackOf(el))) continue;
     const start = numberAttr(el, "data-start");
     if (start === null || start < from - EPSILON) continue;
     el.setAttribute("data-start", String(round3(start + by)));
@@ -255,9 +264,9 @@ export function applyFreezeFrameToHtml(
 
   const { document, wrappedFragment } = parseSourceDocument(cut.html);
   relinkSplitHalves(document, cut.rightHalfIds);
-  shiftTracks(document, tracks, input.playhead, hold);
   const leftHalf = findTargetElement(document, input.target);
   if (!leftHalf?.parentElement) return null;
+  shiftTracks(document, compositionAround(leftHalf), tracks, input.playhead, hold);
   const freezeId = nextUniqueId(document, `${video.getAttribute("id") || "clip"}-freeze`);
   const still = buildStill(document, leftHalf, {
     id: freezeId,

@@ -66,32 +66,55 @@ function channelPitchTrack(channels: readonly Float32Array[]): PitchPoint[] {
   return out;
 }
 
+const pitchLength = (length: number, sampleRate: number) =>
+  Math.floor(length / (sampleRate / PITCH_RATE));
+
 /** Mono at {@link PITCH_RATE}: channels averaged, a box filter as wide as the step against aliasing, then sampled. */
 export function atPitchRate(channels: readonly Float32Array[], sampleRate: number): Float32Array {
+  const out = new Float32Array(pitchLength(channels[0]?.length ?? 0, sampleRate));
+  pitchRateReader(channels, sampleRate)(out);
+  return out;
+}
+
+/** Fills each array it is given with the next samples of `atPitchRate`. */
+function pitchRateReader(channels: readonly Float32Array[], sampleRate: number) {
   const length = channels[0]?.length ?? 0;
-  if (!length || !channels.length) return new Float32Array(0);
   const step = sampleRate / PITCH_RATE;
   const width = Math.max(1, Math.round(step));
   const kept = width + 1;
   const runningSums = new Float64Array(kept);
   let summed = 0;
-  const out = new Float32Array(Math.floor(length / step));
-  for (let n = 0; n < out.length; n++) {
-    const from = Math.floor(n * step);
-    const to = Math.min(length, from + width);
-    for (; summed < to; summed++) {
-      let mixed = 0;
-      for (const channel of channels) mixed += channel[summed]!;
-      runningSums[(summed + 1) % kept] = runningSums[summed % kept]! + mixed / channels.length;
+  let next = 0;
+  return (out: Float32Array): void => {
+    for (let i = 0; i < out.length; i++) {
+      const from = Math.floor(next++ * step);
+      const to = Math.min(length, from + width);
+      for (; summed < to; summed++) {
+        let mixed = 0;
+        for (const channel of channels) mixed += channel[summed]!;
+        runningSums[(summed + 1) % kept] = runningSums[summed % kept]! + mixed / channels.length;
+      }
+      out[i] = (runningSums[to % kept]! - runningSums[from % kept]!) / (to - from);
     }
-    out[n] = (runningSums[to % kept]! - runningSums[from % kept]!) / (to - from);
-  }
-  return out;
+  };
 }
+
+const BLOCK = 256 * HOP;
 
 /** The share of 40 ms frames with a fundamental in the voice range; hits, whooshes and noise have none. */
 export function voicedShare(channels: readonly Float32Array[], sampleRate: number): number {
-  const pitched = channels.map((channel) => atPitchRate([channel], sampleRate));
-  const frames = Math.floor((pitched[0]?.length ?? 0) / HOP);
-  return frames ? channelPitchTrack(pitched).length / frames : 0;
+  const length = pitchLength(channels[0]?.length ?? 0, sampleRate);
+  const frames = Math.floor(length / HOP);
+  const readers = channels.map((channel) => pitchRateReader([channel], sampleRate));
+  const held = channels.map(() => new Float32Array(BLOCK + MAX_LAG));
+  let pitched = 0;
+  for (let start = 0, kept = 0; start + kept < length; start += BLOCK, kept = MAX_LAG) {
+    const end = Math.min(length - start, BLOCK + MAX_LAG);
+    held.forEach((block, c) => {
+      block.copyWithin(0, BLOCK);
+      readers[c]!(block.subarray(kept, end));
+    });
+    pitched += channelPitchTrack(held.map((block) => block.subarray(0, end))).length;
+  }
+  return frames ? pitched / frames : 0;
 }

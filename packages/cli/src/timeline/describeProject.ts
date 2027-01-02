@@ -18,6 +18,7 @@ import {
   resolveCompositionSrc,
 } from "@hyperframes/parsers/asset-resolution";
 import { readCompositionFps } from "../utils/compositionFps.js";
+import { childMediaSrc, mediaSrc } from "../utils/mediaElementSrc.js";
 import { parseNumeric } from "@hyperframes/parsers/composition-contract";
 import {
   readMediaOffsetSeconds,
@@ -65,6 +66,7 @@ export interface TimelineRow extends ClipFact {
    * the authored length. `start`/`end` are local to the owning file's composition. */
   absStart: number;
   absEnd: number;
+  mainTimelineOrigin: number;
   /** Project-relative path of the file that declares this clip. */
   file: string;
   /** Position of this row in its own kind's `rows`. Not an id: never use it to name a clip. */
@@ -187,10 +189,15 @@ export function createProbeGate(max: number) {
 
 type ProbeResult = { ok: true; seconds: number } | { ok: false; reason: string };
 
+function rowSrc(el: Element): string | null {
+  if (!/^(audio|video)$/i.test(el.tagName)) return el.getAttribute("src");
+  return mediaSrc(el) || childMediaSrc(el);
+}
+
 /** ffprobe length of a media source. `extractMediaMetadata` and `extractAudioMetadata` already
  * memoize per resolved file path for the process lifetime. */
 async function probeSource(scope: DocScope, el: Element, tag: MediaTag): Promise<ProbeResult> {
-  const src = el.getAttribute("src");
+  const src = rowSrc(el);
   if (!src) return { ok: false, reason: "no src attribute" };
   if (/^https?:\/\//i.test(src)) return { ok: false, reason: "remote source not probed" };
   const found = resolveAuthoredAssetFile(scope.projectDir, scope.file, src);
@@ -262,7 +269,7 @@ function pendingReason(probe: ProbeResult, resolverReason: string | undefined): 
     : "source reports no duration";
 }
 
-const roundMs = (v: number) => Math.round(v * 1000) / 1000;
+export const roundMs = (v: number) => Math.round(v * 1000) / 1000;
 
 /** Nested media follows the runtime's own rule (core `resolveMediaStartSeconds`); everything else is host-relative. */
 function mainTimelineStart(scope: DocScope, el: Element, start: number): number {
@@ -323,9 +330,10 @@ function describeRowFields(scope: DocScope, node: DomNode, timing: RowTiming): C
     end: timing.start + timing.duration.duration,
     absStart: roundMs(timing.absStart),
     absEnd: roundMs(timing.absStart + timing.duration.duration),
+    mainTimelineOrigin: roundMs(timing.absStart - timing.start),
     file: scope.file,
     trackIndex: parseNumeric(el.getAttribute("data-track-index")) ?? 0,
-    src: el.getAttribute("src") ?? host,
+    src: rowSrc(el) ?? host,
     sourceFile: host,
     volume: parseNumeric(el.getAttribute("data-volume")),
     ...readLanes(el),

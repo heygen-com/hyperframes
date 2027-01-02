@@ -21,6 +21,7 @@ import { join } from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { runInNewContext } from "node:vm";
+import { Window } from "happy-dom";
 import type { RegistryItem } from "../packages/core/src/registry/types.ts";
 import { prepareSrcForElement } from "../packages/player/src/shader-options.ts";
 import {
@@ -460,5 +461,61 @@ describe("Cursors shelf", () => {
       "HTML-in-Canvas",
     );
     assert.equal(component(["video-primitive", "cursor"]), "Motion Primitives");
+  });
+});
+
+describe("the example under Variables", () => {
+  const win = new Window();
+  /** The defaults the example on an item's page gives once a browser has read it; null without an example. */
+  const exampleValues = (kind: "block" | "component", manifest: RegistryItem): unknown => {
+    const mdx = generateItemMdx(kind, manifest);
+    const example = /```html wrap\n(<div\n[^]*?data-variable-values=[^]*?<\/div>)\n```/.exec(
+      mdx,
+    )?.[1];
+    if (example === undefined) return null;
+    const holder = win.document.createElement("div");
+    holder.innerHTML = example;
+    return JSON.parse(holder.firstElementChild?.getAttribute("data-variable-values") ?? "");
+  };
+  const defaultsOf = (manifest: RegistryItem) =>
+    Object.fromEntries(
+      ((manifest as { variables?: { id: string; default?: unknown }[] }).variables ?? [])
+        .filter((v) => v.default !== undefined)
+        .map((v) => [v.id, v.default]),
+    );
+
+  it("gives back every catalog item's own defaults", () => {
+    let examples = 0;
+    const wrong: string[] = [];
+    const registry = join(here, "..", "registry");
+    const read = (...path: string[]) => JSON.parse(readFileSync(join(registry, ...path), "utf-8"));
+    for (const { name, type } of read("registry.json").items as RegistryItem[]) {
+      if (type !== "hyperframes:block" && type !== "hyperframes:component") continue;
+      const kind = type === "hyperframes:block" ? "block" : "component";
+      const manifest: RegistryItem = read(`${kind}s`, name, "registry-item.json");
+      const defaults = defaultsOf(manifest);
+      if (Object.keys(defaults).length === 0) continue;
+      examples += 1;
+      try {
+        assert.deepEqual(exampleValues(kind, manifest), defaults);
+      } catch {
+        wrong.push(name);
+      }
+    }
+    assert.deepEqual(wrong, []);
+    assert.ok(examples > 200, `only ${examples} examples were read`);
+  });
+
+  it("gives back quotes and character references as they were written", () => {
+    const text = `it's "A & B", &amp; and &#39;`;
+    const manifest = {
+      name: "quotes-test",
+      type: "hyperframes:component" as const,
+      title: "Quotes",
+      description: "Quotes in a default.",
+      files: [],
+      variables: [{ id: "text", type: "string", label: "Text", default: text }],
+    };
+    assert.deepEqual(exampleValues("component", manifest), { text });
   });
 });

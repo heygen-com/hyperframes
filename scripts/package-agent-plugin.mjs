@@ -59,7 +59,12 @@ function payloadPaths(read) {
 }
 
 // Community skills install on demand by name, and the root .claude-plugin/plugin.json already ships.
-const ARCHIVE_EXCLUDES = [":(exclude)skills/community", ":(exclude)skills/.claude-plugin"];
+// Retired names in skills/handover are for installs by name only.
+const ARCHIVE_EXCLUDES = [
+  ":(exclude)skills/community",
+  ":(exclude)skills/handover",
+  ":(exclude)skills/.claude-plugin",
+];
 
 // Package committed files only, including metadata. Dirty manifests must not
 // describe a different release from the files git archive actually exports.

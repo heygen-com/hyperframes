@@ -1479,6 +1479,45 @@ describe("core rules", () => {
     });
   });
 
+  describe("timeline registration in a comment or a comparison", () => {
+    const REGISTRY_CODES = [
+      "missing_timeline_registry",
+      "timeline_id_mismatch",
+      "gsap_timeline_not_registered",
+    ];
+    const registryCodes = async (registration: string) => {
+      const result = await lintHyperframeHtml(`
+<html><body>
+  <div data-composition-id="main" data-width="1920" data-height="1080" data-duration="5"><div id="a"></div></div>
+  <script>
+    const tl = gsap.timeline({ paused: true });
+    tl.to("#a", { x: 10, duration: 1 }, 0);
+    ${registration}
+  </script>
+</body></html>`);
+      return result.findings.map((f) => f.code).filter((code) => REGISTRY_CODES.includes(code));
+    };
+
+    it.each([
+      ["a commented-out old id", `// window.__timelines["old-intro"] = introTl;`],
+      ["a commented-out object literal", `/* window.__timelines = { intro: introTl }; */`],
+      ["a check for another id", `if (window.__timelines["outro"] === undefined) tl.pause();`],
+    ])("ignores %s beside the real registration", async (_name, line) => {
+      expect(await registryCodes(`window.__timelines["main"] = tl;\n    ${line}`)).toEqual([]);
+    });
+
+    it.each([
+      ["a line comment", `// window.__timelines["main"] = tl;`],
+      ["a block comment", `/* window.__timelines = { main: tl }; */`],
+      ["a comparison", `if (window.__timelines["main"] == null) console.log("none");`],
+    ])("reports an unregistered timeline when the only mention is %s", async (_name, line) => {
+      expect(await registryCodes(line)).toEqual([
+        "missing_timeline_registry",
+        "gsap_timeline_not_registered",
+      ]);
+    });
+  });
+
   describe("timeline_id_mismatch — only top-level registry keys are composition ids", () => {
     const comp = (script: string) => `
 <html><body>

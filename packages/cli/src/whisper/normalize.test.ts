@@ -429,6 +429,18 @@ How are you
     ]);
   });
 
+  it.each([
+    ["srt", "1\n00:00:01 --> 00:00:02\nFirst\n \n2\n00:00:03 --> 00:00:04\nSecond"],
+    ["srt", "00:00:01 --> 00:00:02\nFirst\n \n00:00:03 --> 00:00:04,000\nSecond"],
+    ["vtt", "WEBVTT\n\n00:00:01 --> 00:00:02\nFirst\n \n00:00:03 --> 00:00:04\nSecond"],
+    ["vtt", "WEBVTT\n\n00:01 --> 00:02\nFirst\n \n00:03 --> 00:04 align:start\nSecond"],
+  ])("keeps %s cues without milliseconds separate across a padded line", (ext, source) => {
+    expect(loadTranscript(tmpFile(`whole-seconds.${ext}`, source)).words).toEqual([
+      { text: "First", start: 1, end: 2, id: "w0" },
+      { text: "Second", start: 3, end: 4, id: "w1" },
+    ]);
+  });
+
   it("keeps text after a padded line inside the same SRT cue", () => {
     const srt = "1\n00:00:01,000 --> 00:00:02,000\nFirst\n \nline\n";
     expect(loadTranscript(tmpFile("multiline.srt", srt)).words[0]?.text).toMatch(/^First\s+line$/);

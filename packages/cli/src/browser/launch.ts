@@ -29,6 +29,7 @@ export class BrowserCleanupError extends AggregateError {}
 
 const browsers = new Set<Browser>();
 const closing = new WeakMap<Browser, Promise<void>>();
+const deferredCloses = new Set<Promise<void>>();
 const gracefulClose = new WeakMap<Browser, () => Promise<void>>();
 const pending = new Map<Promise<Browser>, AbortController>();
 const diagnosing = new Set<AbortController>();
@@ -40,6 +41,11 @@ const SLOW_START_NOTICE_MS = 5_000;
 const EXIT_POLL_MS = 50;
 let listening = false;
 let shutdown: Promise<void> | undefined;
+let answersBeforeClosing = false;
+
+export function answerBeforeClosingBrowsers(): void {
+  answersBeforeClosing = true;
+}
 
 const stopListeners = new Set<(signal: "SIGINT" | "SIGTERM") => void>();
 
@@ -248,10 +254,11 @@ function untilLaunchOrAbort(launch: Promise<Browser>, signal: AbortSignal): Prom
 }
 
 /** Resolved launches keep their signal live; only pending launches are aborted during shutdown. */
-async function closeManagedBrowsers(): Promise<void> {
+export async function closeManagedBrowsers(): Promise<void> {
   for (const abort of [...pending.values(), ...diagnosing]) abort.abort();
   await Promise.allSettled(pending.keys());
-  const results = await Promise.allSettled([...browsers].map(closeManagedBrowser));
+  const closes = new Set([...deferredCloses, ...[...browsers].map(closeManagedBrowser)]);
+  const results = await Promise.allSettled(closes);
   results.push(...(await Promise.allSettled([...sessionCleanups].map((cleanup) => cleanup()))));
   const errors = results.flatMap((result) => (result.status === "rejected" ? [result.reason] : []));
   if (errors.length) throw new AggregateError(errors, "Browser session shutdown failed.");
@@ -271,6 +278,13 @@ export function closeManagedBrowser(browser: Browser): Promise<void> {
   const close = closeBrowser(browser);
   closing.set(browser, close);
   return close;
+}
+
+export async function closeCapturedBrowser(browser: Browser): Promise<void> {
+  const close = browser.close();
+  if (!answersBeforeClosing) return close;
+  deferredCloses.add(close);
+  close.catch(() => undefined);
 }
 
 export async function rethrowAfterBrowserCleanup(
@@ -295,7 +309,28 @@ async function descendantsToReap(pid: number | undefined) {
   return chromeDescendants(pid).catch(() => []);
 }
 
-function closeGracefully(browser: Browser): Promise<void> {
+function exitCrashesWithLoadedAudio(): boolean {
+  return process.platform === "darwin" && process.arch === "x64";
+}
+
+async function releasePages(browser: Browser): Promise<void> {
+  let timer: NodeJS.Timeout | undefined;
+  const limit = new Promise<void>((resolve) => {
+    timer = setTimeout(resolve, CLOSE_GRACE_MS / 2);
+  });
+  try {
+    const pages = await Promise.race([browser.pages(), limit]);
+    if (!pages) return;
+    await Promise.race([Promise.allSettled(pages.map((page) => page.close())), limit]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function closeGracefully(browser: Browser): Promise<void> {
+  if (exitCrashesWithLoadedAudio()) {
+    await releasePages(browser).catch(() => undefined);
+  }
   return (gracefulClose.get(browser) ?? (() => browser.close()))();
 }
 

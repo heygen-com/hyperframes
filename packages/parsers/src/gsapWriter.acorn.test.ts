@@ -7,13 +7,17 @@
 import { describe, expect, it } from "vitest";
 import {
   addAnimationToScript,
+  addAnimationWithKeyframesToScript,
   addKeyframeToScript,
   addLabelToScript,
   convertToKeyframesFromScript,
   copyAnimationsInScript,
+  materializeKeyframesFromScript,
   removeAnimationFromScript,
   removeKeyframeFromScript,
+  removePropertyFromAnimation,
   replaceTweenWithKeyframesInScript,
+  setArcPathInScript,
   updateAnimationInScript,
   updateKeyframeInScript,
 } from "./gsapWriterAcorn.js";
@@ -286,6 +290,62 @@ window.__timelines["t"] = tl;`;
 // Legacy global-set relocation
 // ---------------------------------------------------------------------------
 
+describe("adding to a script whose last tween is inside a block", () => {
+  const FADE = { targetSelector: "#logo", position: 3, duration: 2, properties: { opacity: 0 } };
+  const adders = {
+    tween: (script: string) => addAnimationToScript(script, { ...FADE, method: "from" }).script,
+    keyframes: (script: string) =>
+      addAnimationWithKeyframesToScript(script, "#logo", 3, 2, [
+        { percentage: 0, properties: { opacity: 0 } },
+      ]).script,
+    label: (script: string) => addLabelToScript(script, "#logo", 3),
+  };
+
+  function callsNaming(name: string, script: string): number {
+    const calls: unknown[] = [];
+    const record = (target: unknown) => calls.push(target);
+    const timeline = { from: record, to: record, addLabel: record };
+    new Function("gsap", script)({ timeline: () => timeline });
+    return calls.filter((target) => target === name).length;
+  }
+
+  it.each([
+    ["a loop", `["#a", "#b"].forEach((el, i) => {\n  tl.from(el, { y: 40 }, i);\n});`],
+    ["a branch that does not run", `if (false) {\n  tl.to("#a", { x: 1 }, 0);\n}`],
+    ["a helper", `const show = (el) => {\n  tl.from(el, { y: 40 });\n};\nshow("#a");\nshow("#b");`],
+    [
+      "a loop in a function that returns the timeline",
+      `for (const el of ["#a", "#b"]) tl.from(el, { y: 40 });\nreturn tl;`,
+    ],
+    [
+      "a loop in a function that returns from a branch",
+      `for (const el of ["#a", "#b"]) tl.from(el, { y: 40 });\nif (tl) return tl;\nelse return null;`,
+    ],
+  ])("runs the new statement once after %s", (_, body) => {
+    const script = `(() => {\nconst tl = gsap.timeline({ paused: true });\n${body}\n})();`;
+    for (const add of Object.values(adders)) expect(callsNaming("#logo", add(script))).toBe(1);
+  });
+
+  it.each([
+    ["assigned after it is declared", "let tl;\ntl = gsap.timeline();", "tl"],
+    ["registered directly", `window.__timelines.s = gsap.timeline();`, "window.__timelines.s"],
+  ])("runs the new statement once when the timeline is %s", (_, declaration, tl) => {
+    const script = `const window = { __timelines: {} };\n${declaration}\nfor (const el of ["#a", "#b"]) ${tl}.from(el, { y: 40 });`;
+    for (const add of Object.values(adders)) expect(callsNaming("#logo", add(script))).toBe(1);
+  });
+
+  it("adds to the scene with the last tween when an earlier scene has its own tl", () => {
+    const scene = (el: string) =>
+      `(() => {\nconst tl = gsap.timeline();\nif (true) tl.from("${el}", { y: 40 });\n})();\n`;
+    const [first, last] = [scene("#a"), scene("#b")];
+    for (const add of Object.values(adders)) {
+      const script = add(first + last);
+      expect(script.startsWith(first)).toBe(true);
+      expect(callsNaming("#logo", script)).toBe(1);
+    }
+  });
+});
+
 describe("T6c — updateAnimationInScript relocates legacy trailing global set", () => {
   const LEGACY = `\
 var tl = gsap.timeline({ paused: true });
@@ -401,6 +461,18 @@ describe("T6c — keyframe write ops", () => {
     expect(result).toContain('"100%"');
     expect(result).not.toContain('"0%"');
   });
+
+  it.each([", duration: 3.3", ""])(
+    "addKeyframeToScript converts steps of 1.1 s and 2.2 s with a 3.3 s total (outer %j)",
+    (outer) => {
+      const script = `const tl = gsap.timeline({ paused: true });
+tl.to("#box", { keyframes: [{ x: 100, duration: 1.1 }, { x: 200, duration: 2.2 }]${outer} }, 0);`;
+      const id = parseGsapScriptAcorn(script).animations[0]!.id;
+      expect(addKeyframeToScript(script, id, 50, { x: 150 }).split("\n")[1]).toBe(
+        'tl.to("#box", { keyframes: { "33.3%": { x: 100 }, "50%": { x: 150 }, "100%": { x: 200 }, easeEach: "none" }, duration: 3.3 }, 0);',
+      );
+    },
+  );
 
   it("addKeyframeToScript inserts new percentage in sorted order", () => {
     const result = addKeyframeToScript(SCRIPT_D, "#box-to-200-visual", 25, { opacity: 0.3 });
@@ -808,5 +880,152 @@ tl.addLabel("intro", 0.5);`;
 
   it("reads labels", () => {
     expect(extractGsapLabels(MODULE_SCRIPT)).toEqual([{ name: "intro", position: 0.5 }]);
+  });
+});
+
+describe("property removal beside object spreads", () => {
+  const runSpreadScript = (script: string) => {
+    const toCalls: Array<[string, Record<string, unknown>, ...unknown[]]> = [];
+    const fromToCalls: Array<
+      [string, Record<string, unknown>, Record<string, unknown>, ...unknown[]]
+    > = [];
+    const tl = {
+      to: (target: string, vars: Record<string, unknown>, ...rest: unknown[]) => {
+        toCalls.push([target, vars, ...rest]);
+        return tl;
+      },
+      fromTo: (
+        target: string,
+        fromVars: Record<string, unknown>,
+        toVars: Record<string, unknown>,
+        ...rest: unknown[]
+      ) => {
+        fromToCalls.push([target, fromVars, toVars, ...rest]);
+        return tl;
+      },
+    };
+    const gsap = { timeline: () => tl };
+    const win: { __timelines: Record<string, unknown> } = { __timelines: {} };
+    new Function("gsap", "window", script)(gsap, win);
+    return { toCalls, fromToCalls };
+  };
+
+  it("preserves sibling spreads and valid commas in removePropertyFromAnimation", () => {
+    const soleBesideSpread = `const base = { opacity: 1, duration: 1 };
+var tl = gsap.timeline({ paused: true });
+tl.to("#a", { x: 10, ...base }, 0);
+window.__timelines["t"] = tl;`;
+    const soleId = parseGsapScriptAcorn(soleBesideSpread).animations[0]!.id;
+    const soleOut = removePropertyFromAnimation(soleBesideSpread, soleId, "x");
+    expect(runSpreadScript(soleOut).toCalls[0]![1]).toEqual({ opacity: 1, duration: 1 });
+
+    const flankingSpread = `const base = { opacity: 1, duration: 1 };
+var tl = gsap.timeline({ paused: true });
+tl.to("#a", { x: 10, ...base, y: 20 }, 0);
+window.__timelines["t"] = tl;`;
+    const flankId = parseGsapScriptAcorn(flankingSpread).animations[0]!.id;
+    const droppedFirst = removePropertyFromAnimation(flankingSpread, flankId, "x");
+    expect(runSpreadScript(droppedFirst).toCalls[0]![1]).toEqual({
+      opacity: 1,
+      duration: 1,
+      y: 20,
+    });
+    const droppedLast = removePropertyFromAnimation(flankingSpread, flankId, "y");
+    expect(runSpreadScript(droppedLast).toCalls[0]![1]).toEqual({ x: 10, opacity: 1, duration: 1 });
+  });
+
+  it("preserves spreads when enabling an arc path strips x and y", () => {
+    const betweenXY = `const base = { duration: 1, ease: "none" };
+var tl = gsap.timeline({ paused: true });
+tl.fromTo("#a", { x: 0, y: 0 }, { x: 100, ...base, y: 50 }, 0);
+window.__timelines["t"] = tl;`;
+    const id = parseGsapScriptAcorn(betweenXY).animations[0]!.id;
+    const out = setArcPathInScript(betweenXY, id, {
+      enabled: true,
+      segments: [{ curviness: 1.2 }],
+      autoRotate: false,
+    });
+    expect(out).toContain("...base");
+    expect(out).toContain("motionPath:");
+    const vars = runSpreadScript(out).fromToCalls[0]![2] as Record<string, unknown>;
+    expect(vars.duration).toBe(1);
+    expect(vars.ease).toBe("none");
+    expect(vars.motionPath).toBeDefined();
+    expect(vars.x).toBeUndefined();
+    expect(vars.y).toBeUndefined();
+
+    const trailingSpread = `const base = { duration: 1 };
+var tl = gsap.timeline({ paused: true });
+tl.fromTo("#a", { x: 0, y: 0 }, { x: 100, y: 50, ...base }, 0);
+window.__timelines["t"] = tl;`;
+    const trailingId = parseGsapScriptAcorn(trailingSpread).animations[0]!.id;
+    const trailingOut = setArcPathInScript(trailingSpread, trailingId, {
+      enabled: true,
+      segments: [{ curviness: 1 }],
+      autoRotate: false,
+    });
+    const trailingVars = runSpreadScript(trailingOut).fromToCalls[0]![2] as Record<string, unknown>;
+    expect(trailingVars.duration).toBe(1);
+    expect(trailingVars.motionPath).toBeDefined();
+  });
+
+  it("preserves spreads when materializeKeyframesFromScript removes top-level easeEach", () => {
+    const script = `const base = { duration: 1 };
+var tl = gsap.timeline({ paused: true });
+tl.to("#a", { keyframes: { "0%": { x: 0 }, "100%": { x: 100 } }, ...base, easeEach: "power1.in" }, 0);
+window.__timelines["t"] = tl;`;
+    const id = parseGsapScriptAcorn(script).animations[0]!.id;
+    const out = materializeKeyframesFromScript(
+      script,
+      id,
+      [
+        { percentage: 0, properties: { x: 0 } },
+        { percentage: 100, properties: { x: 200 } },
+      ],
+      "power2.out",
+    );
+    expect(out).toContain("...base");
+    const vars = runSpreadScript(out).toCalls[0]![1] as Record<string, unknown>;
+    expect(vars.duration).toBe(1);
+    expect(vars.easeEach).toBeUndefined();
+    expect((vars.keyframes as Record<string, unknown>).easeEach).toBe("power2.out");
+  });
+
+  it("preserves motionPath in compact objects and drops trailing commas when emptying an object", () => {
+    const compact = `const base = { duration: 1 };
+var tl = gsap.timeline({ paused: true });
+tl.fromTo("#a",{x:0,y:0},{x:100,...base,y:50},0);
+window.__timelines["t"] = tl;`;
+    const compactId = parseGsapScriptAcorn(compact).animations[0]!.id;
+    const compactOut = setArcPathInScript(compact, compactId, {
+      enabled: true,
+      segments: [{ curviness: 1 }],
+      autoRotate: false,
+    });
+    const compactVars = runSpreadScript(compactOut).fromToCalls[0]![2] as Record<string, unknown>;
+    expect(compactVars.duration).toBe(1);
+    expect(compactVars.motionPath).toBeDefined();
+    expect(compactVars.x).toBeUndefined();
+    expect(compactVars.y).toBeUndefined();
+
+    const soleTrailing = `var tl = gsap.timeline({ paused: true });
+tl.to("#a", {x:10,}, 0);
+window.__timelines["t"] = tl;`;
+    const soleId = parseGsapScriptAcorn(soleTrailing).animations[0]!.id;
+    const soleOut = removePropertyFromAnimation(soleTrailing, soleId, "x");
+    expect(runSpreadScript(soleOut).toCalls[0]![1]).toEqual({});
+
+    const kfTrailing = `var tl = gsap.timeline({ paused: true });
+tl.to("#a", { keyframes: { "0%": { x: 0, y: 0, }, "100%": { x: 100, y: 50, } } }, 0);
+window.__timelines["t"] = tl;`;
+    const kfId = parseGsapScriptAcorn(kfTrailing).animations[0]!.id;
+    const kfOut = setArcPathInScript(kfTrailing, kfId, {
+      enabled: true,
+      segments: [{ curviness: 1 }],
+      autoRotate: false,
+    });
+    const kfVars = runSpreadScript(kfOut).toCalls[0]![1] as Record<string, unknown>;
+    expect(kfVars.motionPath).toBeDefined();
+    expect(kfVars.keyframes).toEqual({ "0%": {}, "100%": {} });
   });
 });

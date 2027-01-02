@@ -770,6 +770,14 @@
           if (!t) return fallback;
           return t.length > max ? t.slice(0, max) : t;
         }
+        function graphemes(value) {
+          return Array.from(
+            new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(value),
+            function (part) {
+              return part.segment;
+            },
+          );
+        }
 
         var botName = text(vars.botName, "Assistant", 24);
         var userMessage = text(vars.userMessage, "How do I turn my HTML into real video?", 60);
@@ -945,9 +953,10 @@
         tl.set("#acr-btn-send-grey", { autoAlpha: 0 }, TYPE_START);
         tl.set("#acr-btn-send-black", { autoAlpha: 1 }, TYPE_START);
         var t = TYPE_START;
-        for (var n = 2; n <= userMessage.length; n += 1) {
-          tl.set("#acr-ctext", { textContent: userMessage.slice(0, n) }, t);
-          t += KEY_GAPS[(n - 2) % KEY_GAPS.length];
+        var typed = graphemes(userMessage);
+        for (var n = Math.min(2, typed.length); n <= typed.length; n += 1) {
+          tl.set("#acr-ctext", { textContent: typed.slice(0, n).join("") }, t);
+          t += KEY_GAPS[Math.max(0, n - 2) % KEY_GAPS.length];
         }
         var typeEnd = t;
         /* caret blinks on a steady half-second while typing */

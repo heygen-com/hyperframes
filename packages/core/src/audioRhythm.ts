@@ -4,7 +4,7 @@
  */
 
 import type { AudioSignal } from "./audioAnalysis";
-import { resampleSteps } from "./audioResample";
+import { resampledLength, resampleInto } from "./audioResample";
 import { finish, type Steps } from "./audioSteps";
 import { fft } from "./fft";
 
@@ -74,30 +74,16 @@ function bandEdges(): number[] {
 const hann = (size: number) =>
   Float64Array.from({ length: size }, (_, i) => 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / size));
 
-/** Add each band's power of every Hann-windowed frame of `channel` into `bands`, one array per frame. */
-function* bandPower(channel: Float32Array, bands: Float64Array[]): Steps<void> {
-  const window = hann(FRAME_SIZE);
-  const edges = bandEdges();
-  const hop = ANALYSIS_RATE / FRAMES_PER_SECOND;
-  const re = new Float64Array(FRAME_SIZE);
-  const im = new Float64Array(FRAME_SIZE);
-  for (let f = 0; Math.round(f * hop) < channel.length; f++) {
-    const power = (bands[f] ??= new Float64Array(edges.length - 1));
-    const first = Math.round(f * hop) - FRAME_SIZE / 2;
-    for (let i = 0; i < FRAME_SIZE; i++) {
-      const at = first + i;
-      re[i] = at >= 0 && at < channel.length ? channel[at]! * window[i]! : 0;
-      im[i] = 0;
-    }
+function spectrumReader(size: number) {
+  const window = hann(size);
+  const re = new Float64Array(size);
+  const im = new Float64Array(size);
+  return (samples: Float32Array, first: number) => {
+    for (let i = 0; i < size; i++) re[i] = samples[first + i]! * window[i]!;
+    im.fill(0);
     fft(re, im);
-    for (let b = 0; b + 1 < edges.length; b++) {
-      const end = Math.max(edges[b]! + 1, edges[b + 1]!);
-      let sum = 0;
-      for (let k = edges[b]!; k < end; k++) sum += re[k]! * re[k]! + im[k]! * im[k]!;
-      power[b]! += sum / (FRAME_SIZE * FRAME_SIZE * (end - edges[b]!));
-    }
-    yield;
-  }
+    return { re, im };
+  };
 }
 
 /** Index of the pitch class, A = 9, of each FFT bin from 55 Hz to 2 kHz; -1 outside that range. */
@@ -107,41 +93,64 @@ const PITCH_CLASS = Array.from({ length: CHROMA_SIZE / 2 }, (_, bin) => {
   return (((Math.round(12 * Math.log2(hz / 440)) + 9) % 12) + 12) % 12;
 });
 
-function* chromaFrames(channel: Float32Array, frames: Float64Array[]): Steps<void> {
-  const window = hann(CHROMA_SIZE);
-  const hop = ANALYSIS_RATE / CHROMA_FPS;
-  const re = new Float64Array(CHROMA_SIZE);
-  const im = new Float64Array(CHROMA_SIZE);
-  for (let f = 0; Math.round(f * hop) < channel.length; f++) {
-    const chroma = (frames[f] ??= new Float64Array(12));
-    const first = Math.round(f * hop) - CHROMA_SIZE / 2;
-    for (let i = 0; i < CHROMA_SIZE; i++) {
-      const at = first + i;
-      re[i] = at >= 0 && at < channel.length ? channel[at]! * window[i]! : 0;
-      im[i] = 0;
-    }
-    fft(re, im);
-    PITCH_CLASS.forEach((pc, bin) => {
-      if (pc >= 0) chroma[pc]! += Math.hypot(re[bin]!, im[bin]!);
-    });
-    yield;
-  }
+function framesOver(length: number, hop: number, width: number): Float64Array[] {
+  const count = Math.max(0, Math.ceil((length - 0.5) / hop));
+  const values = new Float64Array(count * width);
+  return Array.from({ length: count }, (_, f) => values.subarray(f * width, (f + 1) * width));
 }
+
+const CHROMA_HOP = ANALYSIS_RATE / CHROMA_FPS;
+const BAND_HOP = ANALYSIS_RATE / FRAMES_PER_SECOND;
+const BANDS_PER_CHROMA = FRAMES_PER_SECOND / CHROMA_FPS;
+/** Half a chroma window before a chroma frame to half a band window past the next. */
+const HELD_SAMPLES = CHROMA_SIZE / 2 + CHROMA_HOP + FRAME_SIZE / 2;
 
 /** Per-band log power and chroma, averaged over channels so a polarity-flipped channel cannot cancel; one at a time. */
 function* bandFrames(signal: AudioSignal): Steps<BandFrames> {
-  const bands: Float64Array[] = [];
-  const chroma: Float64Array[] = [];
-  let channel: Float32Array | undefined;
-  for (const c of signal.channels) {
-    channel = yield* resampleSteps(c, signal.sampleRate, ANALYSIS_RATE, channel);
-    yield* bandPower(channel, bands);
-    yield* chromaFrames(channel, chroma);
+  const edges = bandEdges();
+  const length = resampledLength(signal.channels[0]?.length ?? 0, signal.sampleRate, ANALYSIS_RATE);
+  const bands = framesOver(length, BAND_HOP, edges.length - 1);
+  const chroma = framesOver(length, CHROMA_HOP, 12);
+  const bandSpectrum = spectrumReader(FRAME_SIZE);
+  const chromaSpectrum = spectrumReader(CHROMA_SIZE);
+  const held = new Float32Array(HELD_SAMPLES);
+  for (const channel of signal.channels) {
+    let kept = 0;
+    for (let c = 0; c < chroma.length; c++) {
+      const start = c * CHROMA_HOP - CHROMA_SIZE / 2;
+      resampleInto(held.subarray(kept), start + kept, channel, signal.sampleRate, ANALYSIS_RATE);
+      yield;
+      const { re, im } = chromaSpectrum(held, 0);
+      PITCH_CLASS.forEach((pc, bin) => {
+        if (pc >= 0) chroma[c]![pc]! += Math.hypot(re[bin]!, im[bin]!);
+      });
+      yield;
+      for (let j = 0; j < BANDS_PER_CHROMA; j++) {
+        const power = bands[c * BANDS_PER_CHROMA + j];
+        if (!power) break;
+        const centre = CHROMA_SIZE / 2 + Math.round(j * BAND_HOP);
+        addBandPower(power, bandSpectrum(held, centre - FRAME_SIZE / 2), edges);
+        yield;
+      }
+      held.copyWithin(0, CHROMA_HOP);
+      kept = HELD_SAMPLES - CHROMA_HOP;
+    }
   }
   for (const power of bands)
     for (let b = 0; b < power.length; b++)
       power[b] = Math.log1p((1e9 * power[b]!) / signal.channels.length);
   return { fps: FRAMES_PER_SECOND, bands, chroma, chromaFps: CHROMA_FPS };
+}
+
+type Spectrum = ReturnType<ReturnType<typeof spectrumReader>>;
+
+function addBandPower(power: Float64Array, { re, im }: Spectrum, edges: number[]): void {
+  for (let b = 0; b < power.length; b++) {
+    const end = Math.max(edges[b]! + 1, edges[b + 1]!);
+    let sum = 0;
+    for (let k = edges[b]!; k < end; k++) sum += re[k]! * re[k]! + im[k]! * im[k]!;
+    power[b]! += sum / (FRAME_SIZE * FRAME_SIZE * (end - edges[b]!));
+  }
 }
 
 /** Subtract the mean of the surrounding ±`radius` frames and keep what rises above it. */

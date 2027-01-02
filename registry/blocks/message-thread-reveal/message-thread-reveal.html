@@ -1110,7 +1110,10 @@
           return t.length > max ? t.slice(0, max) : t;
         }
         var contact = text(vars.contactName, "Rachel", 16);
-        document.getElementById("mtr-hdr-avatar").textContent = contact.charAt(0).toUpperCase();
+        var initial = new Intl.Segmenter(undefined, { granularity: "grapheme" })
+          .segment(contact)
+          .containing(0).segment;
+        document.getElementById("mtr-hdr-avatar").textContent = initial.toUpperCase();
         var namePill = document.getElementById("mtr-hdr-name");
         namePill.innerHTML = "";
         namePill.appendChild(document.createTextNode(contact));

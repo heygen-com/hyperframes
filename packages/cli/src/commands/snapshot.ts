@@ -127,6 +127,7 @@ import { c } from "../ui/colors.js";
 import { writeCaptureFileSync } from "../capture/captureFile.js";
 import { runCancellableProcess } from "../utils/cancellableProcess.js";
 import { findFFmpeg, findFFprobe, getFFmpegInstallHint } from "../browser/ffmpeg.js";
+import { closeCapturedBrowser } from "../browser/launch.js";
 import { parseAngle, type Camera } from "./motionShotLayout.js";
 import { createFrameBank, type FrameWant, type PlannedFrame } from "./snapshotFrameBank.js";
 import {
@@ -1805,7 +1806,7 @@ async function captureSnapshotsFrom(
       }
       completed = true;
     } finally {
-      await chromeBrowser.close();
+      await closeCapturedBrowser(chromeBrowser);
     }
   } finally {
     try {

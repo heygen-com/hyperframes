@@ -67,6 +67,11 @@ describe("findMusicAudioSrc", () => {
     expect(findMusicAudioSrc(html)).toBe("bed.mp3");
   });
 
+  it.each(["music_2", "upbeat_music", "bgm_loop"])("finds the music by the id %s", (id) => {
+    const html = `<audio id="musical_intro" src="intro.mp3"></audio><audio id="${id}" src="bed.mp3">`;
+    expect(findMusicAudioSrc(html)).toBe("bed.mp3");
+  });
+
   it("keeps document order across audio and video", () => {
     const html = `<audio id="music" src="first.mp3"></audio><video id="bgm" src="v.mp4" data-has-audio="true">`;
     expect(findMusicAudioSrc(html)).toBe("first.mp3");

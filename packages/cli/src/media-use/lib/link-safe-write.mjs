@@ -39,12 +39,12 @@ export function writeTempBeside(path, content) {
 }
 
 /** Writes `content` to a temp file beside `path`, then renames it over: a link at `path` is replaced, not followed. */
-export function replaceFile(path, content) {
-  publish(writeTempBeside(path, content), path);
+export function replaceFile(path, content, beforeRename) {
+  publish(writeTempBeside(path, content), path, beforeRename);
 }
 
 /** As replaceFile, with `write(temp)` filling the temp file (an ffmpeg run, say); a throw leaves `path` as it was. */
-export function replaceFileWith(path, write) {
+export function replaceFileWith(path, write, beforeRename) {
   const temp = writeTempBeside(path, "");
   try {
     write(temp);
@@ -52,12 +52,12 @@ export function replaceFileWith(path, write) {
     rmSync(temp, { force: true });
     throw error;
   }
-  publish(temp, path);
+  publish(temp, path, beforeRename);
 }
 
-function publish(temp, path) {
+function publish(temp, path, beforeRename) {
   try {
-    renameRidingWindowsHolds(temp, path);
+    renameRidingWindowsHolds(temp, path, beforeRename);
   } catch (error) {
     rmSync(temp, { force: true });
     throw error;
@@ -82,8 +82,12 @@ function retryFileHold(run, retryBusy) {
   }
 }
 
-export function renameRidingWindowsHolds(from, to) {
-  return retryFileHold(() => renameSync(from, to), false);
+export function renameRidingWindowsHolds(from, to, beforeRename) {
+  return retryFileHold(() => {
+    // Another editor can save while Windows holds the file between attempts.
+    beforeRename?.();
+    renameSync(from, to);
+  }, false);
 }
 
 export function removeRidingFileHolds(path, options = { force: true }, shouldRemove = () => true) {
