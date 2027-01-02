@@ -383,8 +383,17 @@ function halveToCoverScaleFilter(box: { width: number; height: number }): string
   return `scale=w=${side("iw")}:h=${side("ih")}:flags=area+accurate_rnd`;
 }
 
-const SDR_JPEG_AS_BT601_FULL_RANGE_FILTER =
-  "scale=flags=neighbor+accurate_rnd,format=gbrp,scale=out_color_matrix=bt601:out_range=pc:flags=neighbor,format=yuv420p";
+const SDR_PNG_RGB_FILTER = "scale=flags=neighbor+accurate_rnd,format=gbrp";
+const SDR_PNG_RGBA_FILTER = "scale=flags=neighbor+accurate_rnd,format=gbrap";
+const SDR_JPEG_AS_BT601_FULL_RANGE_FILTER = `${SDR_PNG_RGB_FILTER},scale=out_color_matrix=bt601:out_range=pc:flags=neighbor,format=yuv420p`;
+const NON_YUV_PIX_FMT_RE = /^(?:rgb|bgr|argb|abgr|0rgb|0bgr|x2rgb|x2bgr|gbr|gray|ya\d|mono|pal8$)/i;
+
+function sdrPngRgbFilter(metadata: VideoMetadata): string | undefined {
+  if (metadata.pixelFormat && NON_YUV_PIX_FMT_RE.test(metadata.pixelFormat)) return undefined;
+  return videoHasAlpha(metadata.videoCodec, metadata.hasAlpha, metadata.alphaPlaneDecoded)
+    ? SDR_PNG_RGBA_FILTER
+    : SDR_PNG_RGB_FILTER;
+}
 
 let warnedMissingZscale = false;
 
@@ -1366,7 +1375,7 @@ export async function extractVideoFramesRange(
 
 interface VideoFilterChainInput {
   metadata: VideoMetadata;
-  format: CacheFrameFormat;
+  format: CacheFrameFormat | "layer";
   ffmpegFps: string;
   sampleAtOutputFps: boolean;
   keepsHdrForChrome: boolean;
@@ -1424,7 +1433,12 @@ function videoFilterChain(
     format === "jpg" && input.shownBox ? [halveToCoverScaleFilter(input.shownBox)] : [];
   if (toneMappedToSdr || (!input.isHdr && !input.sdrToHdrTransfer)) {
     tail.push(...sdrCanvasColourFilters(metadata, toneMappedToSdr));
-    if (format === "jpg") tail.push(...halved, SDR_JPEG_AS_BT601_FULL_RANGE_FILTER);
+    if (format === "jpg") {
+      tail.push(...halved, SDR_JPEG_AS_BT601_FULL_RANGE_FILTER);
+    } else if (format === "png" && !toneMappedToSdr) {
+      const pngRgbFilter = sdrPngRgbFilter(metadata);
+      if (pngRgbFilter) tail.push(pngRgbFilter);
+    }
   } else {
     tail.push(...halved);
   }
@@ -1496,7 +1510,7 @@ export async function buildVideoLayerInput(
   }
   const chain = videoFilterChain({
     metadata,
-    format: "png",
+    format: "layer",
     ffmpegFps: fpsToFfmpegArg(fps),
     sampleAtOutputFps: true,
     keepsHdrForChrome: false,
