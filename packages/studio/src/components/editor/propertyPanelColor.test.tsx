@@ -226,3 +226,78 @@ describe("ColorField hex editing", () => {
     expect(trackStudioEvent).toHaveBeenCalledOnce();
   });
 });
+
+describe("ColorField picker hue", () => {
+  function openPicker(initial: string): {
+    commits: string[];
+    square: HTMLElement;
+    hue: HTMLElement;
+  } {
+    const commits: string[] = [];
+    function Host() {
+      const [value, setValue] = React.useState(initial);
+      const commit = (next: string) => {
+        commits.push(next);
+        setValue(next);
+      };
+      return <ColorField flat label="Color" value={value} onCommit={commit} />;
+    }
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    roots.push(root);
+    act(() => root.render(<Host />));
+    openHexInput(host);
+    const square = document.querySelector<HTMLElement>(".cursor-crosshair");
+    const hue = document.querySelector<HTMLElement>('[role="slider"][aria-label="Hue"]');
+    if (!square || !hue) throw new Error("Color picker was not rendered");
+    for (const target of [square, hue]) {
+      target.getBoundingClientRect = () => new DOMRect(0, 0, 100, 100);
+      target.setPointerCapture = () => {};
+    }
+    return { commits, square, hue };
+  }
+
+  function drag(target: HTMLElement, ...points: Array<[number, number]>): void {
+    const fire = (type: string, [clientX, clientY]: [number, number]) =>
+      act(() => {
+        target.dispatchEvent(
+          new PointerEvent(type, { bubbles: true, clientX, clientY, buttons: 1, pointerId: 1 }),
+        );
+      });
+    points.forEach((point, index) => fire(index === 0 ? "pointerdown" : "pointermove", point));
+    fire("pointerup", points[points.length - 1]);
+  }
+
+  it.each([
+    ["black", [100, 100]],
+    ["near-black", [100, 99.6]],
+    ["white", [0, 0]],
+    ["grey", [0, 50]],
+  ] satisfies Array<[string, [number, number]]>)("survives a drag through %s", (_, through) => {
+    const { commits, square } = openPicker("rgb(0, 20, 50)");
+
+    drag(square, [100, 50], through, [100, 0]);
+
+    expect(commits).toEqual(["rgb(0, 102, 255)"]);
+  });
+
+  it("survives saving black and picking again", () => {
+    const { commits, square } = openPicker("rgb(0, 102, 255)");
+
+    drag(square, [100, 100]);
+    drag(square, [100, 0]);
+
+    expect(commits).toEqual(["rgb(0, 0, 0)", "rgb(0, 102, 255)"]);
+  });
+
+  it("can be chosen on white before the shade is", () => {
+    const { commits, square, hue } = openPicker("rgb(255, 255, 255)");
+
+    drag(hue, [60, 5]);
+    expect(hue.getAttribute("aria-valuenow")).toBe("216");
+    drag(square, [100, 0]);
+
+    expect(commits).toEqual(["rgb(0, 102, 255)"]);
+  });
+});
