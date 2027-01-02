@@ -143,6 +143,45 @@ body { margin: 0; }
     expect(scoped).toContain('[data-composition-id="scene"] .title { opacity: 0; }');
   });
 
+  describe.each([false, true])("rules that start at the page (root on the host: %s)", (onHost) => {
+    const colorOf = (css: string) => {
+      const scoped = scopeCssToComposition(css, "scene", undefined, "card", {
+        compoundAuthoredRoot: onHost,
+        scopeRootSelectors: true,
+      });
+      const card = `<h1 class="title">Scene</h1>`;
+      const { window } = new JSDOM(`<style>${scoped}</style><h1 class="title" id="film">Film</h1>
+        ${
+          onHost
+            ? `<div data-composition-id="scene" data-hf-authored-id="card">${card}</div>`
+            : `<div data-composition-id="scene"><div class="card" data-hf-inner-root data-hf-authored-id="card">${card}</div></div>`
+        }`);
+      const color = (selector: string) =>
+        window.getComputedStyle(window.document.querySelector(selector)!).color;
+      return { scene: color("[data-composition-id] .title"), film: color("#film") };
+    };
+    const black = colorOf("").film;
+
+    it.each([
+      "body .title",
+      "html body .title",
+      ":root .title",
+      "body #card .title",
+      "body > #card .title",
+      "html > body > #card > .title",
+    ])("style the scene and nothing else in the film: %s", (selector) => {
+      expect(colorOf(`${selector} { color: red; }`)).toEqual({
+        scene: "rgb(255, 0, 0)",
+        film: black,
+      });
+    });
+
+    it("keep their weight against the scene's other rules", () => {
+      const css = `html body .title { color: red; } body .title { color: lime; } .title { color: blue; }`;
+      expect(colorOf(css).scene).toBe("rgb(255, 0, 0)");
+    });
+  });
+
   it("does not scope the universal selector even with scopeRootSelectors", () => {
     const scoped = scopeCssToComposition(
       `* { box-sizing: border-box; }`,
