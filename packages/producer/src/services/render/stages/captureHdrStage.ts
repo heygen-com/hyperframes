@@ -297,7 +297,7 @@ export async function runCaptureHdrStage(
     const encoderConfig = { ffmpegStreamingTimeout: 3_600_000 };
     hdrEncoder = input.writesPngFrames
       ? spawnPngFrameWriter(
-          join(framesDir, "frame_%06d.png"),
+          framesDir,
           { fps: job.config.fps, width, height },
           abortSignal,
           encoderConfig,

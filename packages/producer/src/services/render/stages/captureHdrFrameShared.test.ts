@@ -10,6 +10,8 @@ import type { CaptureSession } from "@hyperframes/engine";
 import { parseHTML } from "linkedom";
 import { describe, expect, it } from "vitest";
 import {
+  blendLayeredTransition,
+  createLayeredTransitionBuffers,
   distributeLayeredHybridFrameRanges,
   partitionTransitionFrames,
   shouldUseHybridLayeredPath,
@@ -184,6 +186,26 @@ describe("partitionTransitionFrames", () => {
   it("returns empty set for non-positive totalFrames", () => {
     expect(partitionTransitionFrames([{ startFrame: 0, endFrame: 5 }], 0).size).toBe(0);
     expect(partitionTransitionFrames([{ startFrame: 0, endFrame: 5 }], -1).size).toBe(0);
+  });
+});
+
+describe("blendLayeredTransition", () => {
+  // A shader that darkens its picture, as gravitational-lens does in the middle of its ring.
+  const darken = async (bufferA: Buffer, bufferB: Buffer, output: Buffer) => {
+    for (let i = 0; i < output.length; i += 2)
+      output.writeUInt16LE(bufferA.readUInt16LE(i) >> 1, i);
+    return { bufferA, bufferB, output };
+  };
+
+  it.each([
+    ["keeps opaque scenes opaque under a shader that darkens", 65535, 65535],
+    ["blends the alpha of see-through scenes", 40000, 20000],
+  ])("%s", async (_label, sceneAlpha, blended) => {
+    const buffers = createLayeredTransitionBuffers(2, 1, true);
+    buffers.alpha!.sceneA.fill(sceneAlpha);
+    buffers.alpha!.sceneB.fill(65535);
+    await blendLayeredTransition(darken, buffers, undefined);
+    expect([...buffers.alpha!.output]).toEqual([blended, blended]);
   });
 });
 

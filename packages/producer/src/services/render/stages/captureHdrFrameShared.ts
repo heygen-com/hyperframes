@@ -189,6 +189,9 @@ export function createLayeredTransitionBuffers(
   return buffers;
 }
 
+const OPAQUE = 65535;
+const isOpaque = (plane: AlphaPlane) => plane.every((value) => value === OPAQUE);
+
 /**
  * Blends both scenes' colour, then their alpha with the same transition. The scene buffers are
  * free once the colour is blended, so they carry the alpha planes as grey.
@@ -201,6 +204,11 @@ export async function blendLayeredTransition(
   Object.assign(buffers, await blend(buffers.bufferA, buffers.bufferB, buffers.output));
   const alpha = buffers.alpha;
   if (!alpha) return;
+  // A shader that darkens its picture would darken the alpha too, and cut holes into opaque scenes.
+  if (isOpaque(alpha.sceneA) && isOpaque(alpha.sceneB)) {
+    alpha.output.fill(OPAQUE);
+    return;
+  }
   const started = Date.now();
   alphaPlaneToGrey(alpha.sceneA, buffers.bufferA);
   alphaPlaneToGrey(alpha.sceneB, buffers.bufferB);
