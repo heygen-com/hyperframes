@@ -576,8 +576,7 @@ const SEEN_PER_PATH = 4096;
 /** Per path, the latest hashes the server itself found or replaced there; a claim's word counts only for these. */
 export class SeenVersions extends Map<string, Map<string, { at: number; cameBack: boolean }>> {
   sightings = 0;
-  /** `sightings` at the read now being noted: a save heard since then is newer than what it read. */
-  readFrom = Infinity;
+  private readFrom = Infinity;
   private readonly newest = new Map<string, string>();
   private heldWhenIdle = new Map<string, string>();
   private isNoNews(path: string, hash: string): boolean {
@@ -585,6 +584,12 @@ export class SeenVersions extends Map<string, Map<string, { at: number; cameBack
     const newest = this.newest.get(path) ?? "";
     if (!hashes?.has(hash)) return false;
     return newest === hash || (hashes.get(newest)?.at ?? 0) > this.readFrom;
+  }
+  /** Notes what `track` tells as it stood at `sightings`: a save heard since then is newer. */
+  asOf(sightings: number, track: () => void): void {
+    this.readFrom = sightings;
+    track();
+    this.readFrom = Infinity;
   }
   note(path: string, hash: string): void {
     if (this.isNoNews(path, hash)) return;
@@ -997,7 +1002,7 @@ class Engine {
     if (!read.heardAtRead?.size && !this.overwritten.get(path)?.has(read.hash)) return read.hash;
     await this.savesWhileOpening;
     if (replaced !== known && !this.blobs.has(replaced)) return read.hash;
-    this.tracked.set(path, { hash: replaced, stat: "" });
+    this.seen.asOf(0, () => this.tracked.set(path, { hash: replaced, stat: "" }));
     this.namedSinceLastSweep.add(path);
     this.sweepIn(0);
     return replaced;
@@ -1087,7 +1092,10 @@ class Engine {
         owed.push(file);
         late.set(file.path, copies[i]!.work);
       } else if (result.value !== "gone") {
-        this.tracked.set(file.path, { hash: result.value.hash, stat: this.statKey(file, sweptAt) });
+        const { hash, seenAtRead } = result.value;
+        this.seen.asOf(seenAtRead, () =>
+          this.tracked.set(file.path, { hash, stat: this.statKey(file, sweptAt) }),
+        );
         await this.trackBeforeSaves(file.path, result.value);
         this.heardBeforeCopy.delete(file.path);
         result.value.release?.();
@@ -1515,9 +1523,11 @@ class Engine {
     file: ListedFile,
     sweptAt: number,
     start: string,
-    { hash, read, settled }: Exclude<Copied, string>,
+    { hash, read, settled, seenAtRead }: Exclude<Copied, string>,
   ) {
-    this.trackRead(file.path, hash, this.statKey(file, sweptAt), read, settled);
+    this.seen.asOf(seenAtRead, () =>
+      this.trackRead(file.path, hash, this.statKey(file, sweptAt), read, settled),
+    );
     this.log.baseline.set(file.path, start);
     if (start !== hash) addChange(this.outsideGroup(), file.path, start, hash);
     this.oweAdoptionSave();
@@ -1799,9 +1809,7 @@ class Engine {
     if (copied === "changing") this.noteChangingMedia(file);
     if (typeof copied === "string" || (await this.folderAnswer()) !== "here") return false;
     const { read, settled } = copied;
-    this.seen.readFrom = copied.seenAtRead;
-    this.trackRead(path, copied.hash, stat, read, settled);
-    this.seen.readFrom = Infinity;
+    this.seen.asOf(copied.seenAtRead, () => this.trackRead(path, copied.hash, stat, read, settled));
     const hash = await this.trackBeforeSaves(path, copied, known.hash);
     this.forgetWritesBefore(path, copied.hash, heard);
     if (known.hash !== hash) await this.record(path, known.hash, hash, when);

@@ -54,7 +54,21 @@ vi.mock("./blobStore", async (importOriginal) => {
   };
 });
 
-const { project, open, reset } = createHistoryHarness();
+const listing = vi.hoisted((): { during?: () => void } => ({}));
+vi.mock("../helpers/projectSignature", async (importOriginal) => {
+  const real = await importOriginal<typeof import("../helpers/projectSignature")>();
+  return {
+    ...real,
+    listProjectFilesAsync: (async (...args) => {
+      const then = listing.during;
+      listing.during = undefined;
+      then?.();
+      return real.listProjectFilesAsync(...args);
+    }) satisfies typeof real.listProjectFilesAsync,
+  };
+});
+
+const { project, open, reset, tempDir } = createHistoryHarness();
 afterEach(reset);
 
 type Opened = Awaited<ReturnType<typeof project>>;
@@ -110,6 +124,37 @@ const reopened = async ({ history, projectDir, historyRoot }: Opened) => {
   await history.close();
   return open(projectDir, historyRoot);
 };
+
+const LARGE = "x".repeat(1_100_000);
+it.each([
+  ["while a first open lists the files", listing, "during", true, ""],
+  ["while a reopen lists the files", listing, "during", false, ""],
+  ["just after a first open read the file", stored, "page", true, ""],
+  ["just after a reopen read the file", stored, "page", false, ""],
+  ["while a first open lists the files, one of them large", listing, "during", true, LARGE],
+  ["just after a first open read the file, a large one", stored, "page", true, LARGE],
+] as const)("takes a late save whose file was saved %s", async (_when, hooks, hook, first, pad) => {
+  const closed = await project({ ...START, "b.html": `B0${pad}` });
+  await closed.history.close();
+  const hooked: { during?: () => void; page?: () => void } = hooks;
+  hooked[hook] = () => serverSave(closed, "b.html", `B0${pad}`, `Bx${pad}`);
+  if (!first && hook === "page") closed.write("b.html", `B0${pad}`);
+  const root = first ? tempDir("hf-first-open-") : closed.historyRoot;
+  const history = await open(closed.projectDir, root, { quietMs: 60_000 });
+  await vi.waitFor(() => expect(hooked[hook]).toBeUndefined());
+  await history.claim(you, "Save while opening", ["b.html"], {
+    overwrote: over("b.html", `B0${pad}`),
+  });
+
+  const turn = await history.beginWindow(agent, "Turn");
+  closed.write("a.html", "A1");
+  closed.write("b.html", `B1${pad}`);
+  await history.claim(you, "Save a.html", ["a.html"], { overwrote: over("a.html", "A0") });
+  expect(await late(history, "b.html", `Bx${pad}`)).not.toBeNull();
+  await turn.close();
+  const filed = (await steps(history)).filter(([who]) => who === "Agent");
+  expect(filed).toEqual([]);
+});
 
 it("leaves a filed change where it is unless the claim asks for it", async () => {
   const { history, turn } = await firstSaveClaimed();
