@@ -140,6 +140,7 @@ function runtimeLoadError(
       stdio: ["pipe", "ignore", "pipe"],
       timeout: timeoutMs,
       signal,
+      windowsHide: true,
     });
     probe.stdin.on("error", () => {});
     probe.stdin.end(LOAD_RUNTIME);
@@ -397,6 +398,7 @@ function decode(
         maxBuffer: 256 * 1024 * 1024,
         timeout: decodeTimeoutMs(getPreparedWavDurationSeconds(wavPath) ?? 0),
         signal,
+        windowsHide: true,
       },
       (err, stdout, stderr) => {
         if (signal.aborted || (err && stoppedByCancelSignal(err))) {
