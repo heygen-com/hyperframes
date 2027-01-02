@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { describe, expect, it, vi } from "vitest";
 import { parseHTML } from "linkedom";
 import { JSDOM } from "jsdom";
@@ -556,6 +558,55 @@ body { margin: 0; }
     new Function("window", "gsap", wrapped)(fakeWindow, fakeWindow.gsap);
 
     expect(gsapTargets).toEqual([["second"]]);
+  });
+
+  describe("SplitText", () => {
+    const { resolve } = createRequire(import.meta.url);
+    const libraries = ["gsap/dist/gsap.js", "gsap/dist/SplitText.js"].map((file) =>
+      readFileSync(resolve(file), "utf8"),
+    );
+    function splitInEachScene(script: string, loaded = libraries) {
+      const { window } = new JSDOM(
+        ["a", "b"]
+          .map(
+            (id) =>
+              `<div data-composition-id="${id}"><h1 class="title">1</h1><p><i class="title">2</i></p></div>`,
+          )
+          .join(""),
+        { runScripts: "outside-only" },
+      );
+      Object.assign(window.document, { fonts: { status: "loaded" } });
+      for (const library of loaded) window.eval(library);
+      const split: Record<string, string> = {};
+      for (const id of ["a", "b"]) {
+        window.eval(wrapScopedCompositionScript(`${script}\nwindow.found = found;`, id));
+        const found: Element[] = Array.from(window.found);
+        split[id] = found
+          .map((el) => el.closest("[data-composition-id]")?.getAttribute("data-composition-id"))
+          .join("");
+      }
+      return split;
+    }
+
+    it.each([
+      `gsap.registerPlugin(SplitText); const found = SplitText.create(".title", { type: "chars" }).elements;`,
+      `const found = new SplitText([".title"], { type: "chars" }).elements;`,
+      `const SplitText = window.SplitText; const found = SplitText.create(".title", { type: "chars" }).elements;`,
+      `const found = SplitText.create(document.querySelectorAll(".title"), { type: "chars" }).elements;`,
+    ])("splits only the scene's own elements: %s", (script) => {
+      expect(splitInEachScene(script)).toEqual({ a: "aa", b: "bb" });
+    });
+
+    it("still looks only inside the scope of gsap.context", () => {
+      const script = `let found;
+        gsap.context(() => { found = SplitText.create(".title", { type: "chars" }).elements; }, document.querySelector("p"));`;
+      expect(splitInEachScene(script)).toEqual({ a: "a", b: "b" });
+    });
+
+    it("reads as missing on a page that has not loaded it", () => {
+      const script = `const found = typeof SplitText === "undefined" ? [document.querySelector("p")] : [];`;
+      expect(splitInEachScene(script, libraries.slice(0, 1))).toEqual({ a: "a", b: "b" });
+    });
   });
 
   it("executes document and GSAP selectors inside the composition root", () => {
