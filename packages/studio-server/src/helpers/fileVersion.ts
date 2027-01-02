@@ -12,7 +12,7 @@ interface StoredReceipt extends FileWriteReceipt {
   recordedAt: number;
 }
 
-export type OverwriteListener = (
+type OverwriteListener = (
   absPath: string,
   version: string,
   overwrote: string | Uint8Array,

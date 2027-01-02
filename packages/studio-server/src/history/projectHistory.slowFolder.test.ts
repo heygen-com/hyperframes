@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { createHash } from "node:crypto";
-import { rmSync, writeFileSync } from "node:fs";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import * as fsp from "node:fs/promises";
 import { basename, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -40,27 +40,21 @@ vi.mock(import("node:fs/promises"), async (load) => {
 const { open: realOpen } =
   await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
 
-const lookup = vi.hoisted(() => ({
-  held: undefined as Promise<void> | undefined,
-  during: undefined as (() => Promise<void>) | undefined,
-  asked: 0,
-}));
-vi.mock(import("../helpers/projectDisk"), async (load) => {
+const listing = vi.hoisted(() => ({ during: undefined as (() => unknown) | undefined }));
+vi.mock(import("../helpers/projectSignature"), async (load) => {
   const real = await load();
   return {
     ...real,
-    nearestRealPathOff: async (path) => {
-      lookup.asked += 1;
-      await lookup.during?.();
-      await lookup.held;
-      return real.nearestRealPathOff(path);
+    listProjectFilesAsync: async (dir) => {
+      await listing.during?.();
+      return real.listProjectFilesAsync(dir);
     },
   };
 });
 
 const { project, open, reset, tempDir } = createHistoryHarness();
 afterEach(async () => {
-  Object.assign(lookup, { held: undefined, during: undefined, asked: 0 });
+  listing.during = undefined;
   vi.mocked(fsp.open).mockImplementation(realOpen);
   Object.assign(blocking, { folder: "", calls: [] });
   await reset();
@@ -99,35 +93,47 @@ describe("opening a project whose folder answers slowly", () => {
     expect(changed.sort()).toEqual(["clip.mp4", "scenes/old.html"]);
   });
 
-  it("takes in a save made while the folder is looked up, so its undo brings back what it replaced", async () => {
-    const made = await project({ "index.html": "first" });
-    const { projectDir, historyRoot, history, write, read } = made;
+  it("keeps the undo of a save made while the files are listed, over what another program wrote meanwhile", async () => {
+    const { projectDir, historyRoot, history, write, read } = await project({ "index.html": "a" });
     await history.close();
-    let answer = () => {};
-    lookup.held = new Promise((done) => (answer = done));
-    lookup.asked = 0;
-    const opening = open(projectDir, historyRoot);
-    await vi.waitFor(() => expect(lookup.asked).toBe(1));
-
-    write("index.html", "another program");
-    save(projectDir, "index.html", "another program", "studio");
-    answer();
-    const reopened = await opening;
+    listing.during = () => {
+      listing.during = undefined;
+      write("index.html", "another program");
+      save(projectDir, "index.html", "another program", "studio");
+    };
+    const reopened = await open(projectDir, historyRoot);
+    expect(listing.during).toBeUndefined();
     const step = await reopened.claim(you, "Edit", ["index.html"], {
       overwrote: { "index.html": fileContentVersion("another program") },
     });
     expect(await reopened.undo(step!.id, { who: you })).toMatchObject({ ok: true });
     expect(read("index.html")).toBe("another program");
   });
-  it("starts a file not copied yet where the first save made while the folder is looked up found it", async () => {
+
+  it("starts a project opened for the first time where the saves made while it is copied found it", async () => {
+    const [projectDir, historyRoot] = [tempDir("hf-slow-"), tempDir("hf-slow-root-")];
+    writeFileSync(join(projectDir, "index.html"), "first");
+    listing.during = () => {
+      listing.during = undefined;
+      save(projectDir, "index.html", "first", "saved");
+      save(projectDir, "index.html", "saved", "saved again");
+    };
+    const history = await open(projectDir, historyRoot);
+    expect(history.peek(START)).toEqual({ "index.html": hashOf("first") });
+    const step = await history.claim(you, "Edit", ["index.html"]);
+    expect(await history.undo(step!.id, { who: you })).toMatchObject({ ok: true });
+    expect(readFileSync(join(projectDir, "index.html"), "utf-8")).toBe("first");
+  });
+
+  it("starts a file not copied yet where the first save made while the files are listed found it", async () => {
     const [projectDir, historyRoot] = [tempDir("hf-slow-"), tempDir("hf-slow-root-")];
     const copiedLater = "a".repeat(2 * 1024 ** 2);
     writeFileSync(join(projectDir, "data.json"), copiedLater);
-    lookup.during = async () => {
-      lookup.during = undefined;
+    listing.during = async () => {
+      listing.during = undefined;
       save(projectDir, "data.json", copiedLater, "saved");
       save(projectDir, "data.json", "saved", "saved again");
-      // Time enough for a copy that does not wait for the lookup to read the saved bytes.
+      // Time enough for a copy that does not wait to read the saved bytes.
       for (let reads = 0; reads < 100; reads += 1)
         await fsp.readFile(join(projectDir, "data.json"));
     };
@@ -138,29 +144,21 @@ describe("opening a project whose folder answers slowly", () => {
     expect(history.peek(START)!["data.json"]).toBe(hashOf(copiedLater));
   });
 
-  it("does so for a small file whose copy began before the lookup and read the save during it", async () => {
+  it("does so for a small file whose copy read the save", async () => {
     const [projectDir, historyRoot] = [tempDir("hf-slow-"), tempDir("hf-slow-root-")];
     const small = join(projectDir, "index.html");
     writeFileSync(small, "first");
-    let answer = () => {};
-    const stalled = new Promise<void>((done) => (answer = done));
-    let read = () => {};
-    const readSaved = new Promise<void>((done) => (read = done));
+    let opened = () => {};
+    const isOpen = new Promise<void>((done) => (opened = done));
     vi.mocked(fsp.open).mockImplementation(async (...args: Parameters<typeof realOpen>) => {
-      if (String(args[0]) !== small) return realOpen(...args);
-      await stalled;
-      const handle = await realOpen(...args);
-      const close = handle.close.bind(handle);
-      handle.close = () => close().finally(read);
-      return handle;
+      if (String(args[0]) === small && readFileSync(small, "utf-8") === "first") {
+        save(projectDir, "index.html", "first", "saved");
+        await isOpen;
+      }
+      return realOpen(...args);
     });
-    lookup.during = async () => {
-      lookup.during = undefined;
-      save(projectDir, "index.html", "first", "saved");
-      answer();
-      await readSaved;
-    };
     const history = await open(projectDir, historyRoot, { firstCopyFileMs: 1 });
+    opened();
     await vi.waitFor(() => expect(history.peek(START)).toHaveProperty(["index.html"]), {
       timeout: 10_000,
     });

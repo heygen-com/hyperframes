@@ -502,12 +502,19 @@ describe("claim, whole: what stays true around it", () => {
     await history.close();
     write("a.html", "A while closed");
     logWrites.full.add(historyRoot);
-    const hearing = vi.spyOn(fileVersion, "onFileOverwritten");
+    const { onFileOverwritten } = fileVersion;
+    const listening = new Set<unknown>();
+    const hearing = vi.spyOn(fileVersion, "onFileOverwritten").mockImplementation((listener) => {
+      const stop = onFileOverwritten(listener);
+      listening.add(listener);
+      return () => void (stop(), listening.delete(listener));
+    });
     await expect(openProjectHistory({ projectDir, historyRoot })).rejects.toThrow(
       "The disk is full.",
     );
     logWrites.full.delete(historyRoot);
-    expect(hearing).not.toHaveBeenCalled();
+    expect(hearing).toHaveBeenCalledOnce();
+    expect(listening.size).toBe(0);
   });
 
   it("edits a full disk refused keep their versions through a clean-up, and go back", async () => {

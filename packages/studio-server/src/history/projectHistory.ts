@@ -13,12 +13,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { compareFiles, unchangedFile } from "@hyperframes/core/file-id";
 import { replaceFileAtomically } from "@hyperframes/core/atomic-file";
 import { isStudioPrivatePath } from "@hyperframes/core/safe-path";
-import {
-  fileContentVersion,
-  hashOfVersion,
-  onFileOverwritten,
-  type OverwriteListener,
-} from "../helpers/fileVersion.js";
+import { fileContentVersion, hashOfVersion, onFileOverwritten } from "../helpers/fileVersion.js";
 import { nearestRealPathOff } from "../helpers/projectDisk.js";
 import { isWritableInProject } from "../helpers/safePath.js";
 import {
@@ -531,19 +526,21 @@ interface OpenedFolder {
   foldsCase: boolean;
   recorded: boolean;
   mount: string | undefined;
+  realDir: string;
 }
 
 async function readOpenedFolder(dir: string, home: string): Promise<OpenedFolder> {
-  const [folder, id, foldsCase] = await Promise.all([
+  const [folder, id, foldsCase, realDir] = await Promise.all([
     statOffThread(dir),
     readIdOffThread(dir),
     ignoresCase(dir),
+    nearestRealPathOff(dir),
   ]);
   const [recorded, mount] =
     folder !== undefined
       ? await Promise.all([isRecordedFolder(home, folder), mountPointOffThread(dir, folder)])
       : [false, undefined];
-  return { folder, id, foldsCase, recorded, mount };
+  return { folder, id, foldsCase, recorded, mount, realDir };
 }
 
 const blocks = (removed: string, added: string) =>
@@ -622,6 +619,7 @@ class Engine {
   readonly dir: string;
   readonly driveTimes: DriveTimes;
   readonly foldsCase: boolean;
+  readonly realDir: string;
   readonly folder: FolderIdentity & { dev: number; mount?: string };
   folderNow: "here" | "gone" | "replaced" = "here";
   readonly home: string;
@@ -657,9 +655,7 @@ class Engine {
   /** Per path and hash an API write left, the hash of the bytes it replaced, until walked or written past. */
   overwritten = new Map<string, Map<string, string>>();
   stopHearing: (() => void) | undefined;
-  untilLookedUp: (() => void)[] | undefined;
-  lookedUp = () => {};
-  savesHeard = new Promise<void>((heard) => (this.lookedUp = heard));
+  savesWhileOpening: Promise<unknown> | undefined = Promise.resolve();
   writeToken: string | undefined;
   quietTimer: NodeJS.Timeout | undefined;
   maxTimer: NodeJS.Timeout | undefined;
@@ -730,12 +726,13 @@ class Engine {
     readonly options: ProjectHistoryOptions,
     readonly projectId: string,
     readonly blobs: BlobStore,
-    { folder, id, foldsCase, recorded, mount }: OpenedFolder,
+    { folder, id, foldsCase, recorded, mount, realDir }: OpenedFolder,
   ) {
     this.dir = resolve(options.projectDir);
     this.driveTimes = new DriveTimes(this.dir);
     this.home = join(options.historyRoot, projectId);
     this.foldsCase = foldsCase;
+    this.realDir = realDir;
     // Read after the ownership wait, so a folder swapped for a copy meanwhile is refused.
     if (!folder || id !== projectId || !recorded) throw this.replaced();
     this.folder = { dev: folder.dev, ino: folder.ino, birthtimeMs: folder.birthtimeMs, mount };
@@ -932,14 +929,9 @@ class Engine {
     await this.blobs.drop(uncopiedOnlyHashes(this.log, (hash) => this.blobs.size(hash)));
   }
 
-  realDir = "";
-  async hearWrites(): Promise<void> {
-    const waiting = (this.untilLookedUp = [] as (() => void)[]);
-    let hear: OverwriteListener = () => {};
-    this.stopHearing = onFileOverwritten((...save) => this.inOrder(() => hear(...save)));
-    const realDir = await nearestRealPathOff(this.dir);
-    this.realDir = realDir;
-    hear = (absPath, version, bytes, sentToken) => {
+  hearWrites(): void {
+    const { realDir } = this;
+    this.stopHearing = onFileOverwritten((absPath, version, bytes, sentToken) => {
       const after = hashOfVersion(version);
       if (!after || !affectsProjectSignature(realDir, absPath)) return;
       const replaced = hashOfVersion(fileContentVersion(bytes));
@@ -956,25 +948,29 @@ class Engine {
       );
       if (this.adopting.has(path))
         this.heardBeforeCopy.set(path, (this.heardBeforeCopy.get(path) ?? new Set()).add(replaced));
-      this.queue(async () => {
-        if (!this.blobs.has(replaced) && !isUncopied(path, bytes.length))
-          await this.storeBytes(bytes);
-      }).catch((error) => this.options.onError?.(error));
-    };
-    for (const step of waiting) {
-      try {
-        step();
-      } catch (error) {
-        this.options.onError?.(error);
-      }
-    }
-    this.untilLookedUp = undefined;
-    this.lookedUp();
+      this.keepReplaced(path, replaced, bytes);
+    });
   }
 
-  inOrder(step: () => void): void {
-    if (this.untilLookedUp) this.untilLookedUp.push(step);
-    else step();
+  keepReplaced(path: string, hash: string, bytes: string | Uint8Array): void {
+    const store = async () => {
+      if (!this.blobs.has(hash) && !isUncopied(path, bytes.length)) await this.storeBytes(bytes);
+    };
+    const stored = this.savesWhileOpening?.then(store) ?? this.queue(store);
+    const reported = stored.catch((error) => this.options.onError?.(error));
+    if (this.savesWhileOpening) this.savesWhileOpening = reported;
+  }
+
+  /** While opening, files a file read at `hash` as it stood before its saves, which stay to be claimed. */
+  async trackBeforeSaves(path: string, hash: string): Promise<string> {
+    if (!this.savesWhileOpening) return hash;
+    const replaced = this.overwrittenBy({ path, before: null, after: hash }, undefined, new Set());
+    await this.savesWhileOpening;
+    if (!replaced || !this.blobs.has(replaced)) return hash;
+    this.tracked.set(path, { hash: replaced, stat: "" });
+    this.namedSinceLastSweep.add(path);
+    this.sweepIn(0);
+    return replaced;
   }
 
   async storeBytes(bytes: string | Uint8Array): Promise<void> {
@@ -1046,7 +1042,7 @@ class Engine {
     // Nothing names these copies until the log below is written, so one look at the end covers the whole copy.
     if ((await this.folderAnswer()) !== "here") throw this.replaced();
     const owed: ListedFile[] = [];
-    copied.forEach((file, i) => {
+    for (const [i, file] of copied.entries()) {
       const result = hashes[i]!;
       if (result.status === "rejected") throw result.reason;
       if (result.value === "changing") {
@@ -1054,10 +1050,11 @@ class Engine {
         late.set(file.path, copies[i]!.work);
       } else if (result.value !== "gone") {
         this.tracked.set(file.path, { hash: result.value.hash, stat: this.statKey(file, sweptAt) });
+        await this.trackBeforeSaves(file.path, result.value.hash);
         this.heardBeforeCopy.delete(file.path);
         result.value.release?.();
       }
-    });
+    }
     this.log.baseline = this.manifest();
     this.log.keepsLedger = true;
     this.persistLog();
@@ -1433,8 +1430,6 @@ class Engine {
       const provenance = (await this.movedSinceLeft(file.path))
         ? "unknown"
         : this.provenanceOf(copied, file.path);
-      // The bytes a save replaced are stored in the queue too, and the start below may be those.
-      await this.savesHeard;
       const record = this.queue(async () => {
         // Still named for the next open until recorded, so a failed record is never logged as added.
         if ((await this.recordAdopted(file, sweptAt, copied, provenance)) === "changing")
@@ -1684,10 +1679,7 @@ class Engine {
       let heardAtRead: Map<string, string> | undefined;
       const noteRead = () => {
         readAfterStep = this.wentAhead.has(path) || undefined;
-        const heard = (heardAtRead = new Map<string, string>());
-        this.inOrder(() =>
-          this.overwritten.get(path)?.forEach((was, after) => heard.set(after, was)),
-        );
+        heardAtRead = new Map(this.overwritten.get(path));
       };
       if (isUncopied(path, size)) {
         const handed = this.handedReads.get(path);
@@ -1764,9 +1756,10 @@ class Engine {
     const copied = await this.storeIfPresent(path, false, whileWriting);
     if (copied === "changing") this.noteChangingMedia(file);
     if (typeof copied === "string" || (await this.folderAnswer()) !== "here") return false;
-    const { hash, read, settled } = copied;
-    this.trackRead(path, hash, stat, read, settled);
-    this.forgetWritesBefore(path, hash, heard);
+    const { read, settled } = copied;
+    this.trackRead(path, copied.hash, stat, read, settled);
+    const hash = await this.trackBeforeSaves(path, copied.hash);
+    this.forgetWritesBefore(path, copied.hash, heard);
     if (known.hash !== hash) await this.record(path, known.hash, hash, when);
     else this.predatesWindow.delete(path);
     return known.hash !== hash || known.stat !== stat || known.read !== read;
@@ -2523,7 +2516,7 @@ class Engine {
 
   /** `path` relative to the project ("" for the folder), as its own path or its real one names it; null outside. */
   projectPathOf(path: string): string | null {
-    for (const root of [this.dir, this.realDir].filter(Boolean)) {
+    for (const root of [this.dir, this.realDir]) {
       const inside = relative(root, resolve(root, path));
       if (!inside.startsWith("..") && !isAbsolute(inside)) return inside.split(sep).join("/");
     }
@@ -3219,9 +3212,12 @@ export async function openProjectHistory(options: ProjectHistoryOptions): Promis
     const engine = new Engine({ ...options, closedWindow }, projectId, blobs, opened);
     stopHearing = () => engine.stopHearing?.();
     await engine.queue(async () => {
+      engine.hearWrites();
       await engine.start();
       engine.throwRefused();
-      await engine.hearWrites();
+      let stored: typeof engine.savesWhileOpening;
+      while (stored !== engine.savesWhileOpening) await (stored = engine.savesWhileOpening);
+      engine.savesWhileOpening = undefined;
     });
     const endPrune = pruneGoneProjectHistoriesDaily(options.historyRoot, engine.now(), {
       onError: options.onError,
