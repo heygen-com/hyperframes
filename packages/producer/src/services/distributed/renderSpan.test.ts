@@ -62,6 +62,22 @@ describe("renderSpan capture modes", () => {
       ],
     ],
   ])("refuses parts %s before it stitches them", async (_label, results) => {
+    const { rendered, stitched, done } = await spanOf(results, {});
+    await expect(done).rejects.toMatchObject({ name: "MixedCaptureModesError" });
+    expect(rendered).toBe(2);
+    expect(stitched).toBe(0);
+  });
+
+  it("joins a part that blends a shader transition with a part captured in another mode", async () => {
+    const { stitched, done } = await spanOf(
+      [{ captureMode: "beginframe" }, { captureMode: "screenshot" }],
+      { useLayeredHdrComposite: true, transitionFrames: [{ startFrame: 18, endFrame: 20 }] },
+    );
+    await expect(done).resolves.toMatchObject({ framesEncoded: 30 });
+    expect(stitched).toBe(1);
+  });
+
+  async function spanOf(results: { captureMode: string }[], encoder: object) {
     const root = mkdtempSync(join(tmpdir(), "hf-span-modes-"));
     const planned = spyOn(planModule, "plan").mockImplementation((async (
       _project: string,
@@ -75,6 +91,7 @@ describe("renderSpan capture modes", () => {
         endFrame: index * 15 + 15,
       }));
       writeFileSync(join(planDir, "meta", "chunks.json"), JSON.stringify(chunks));
+      writeFileSync(join(planDir, "meta", "encoder.json"), JSON.stringify(encoder));
       return { totalFrames: 30 };
     }) as unknown as typeof planModule.plan);
     const queue = [...results];
@@ -82,23 +99,21 @@ describe("renderSpan capture modes", () => {
       queue.shift()) as unknown as typeof renderChunkModule.renderChunk);
     const stitched = spyOn(mp4Stitch, "writeStitchedMp4").mockImplementation(async () => {});
     try {
-      await expect(
-        renderSpan(
-          root,
-          { fps: 30, width: 160, height: 90, format: "mp4" },
-          { startSeconds: 0 },
-          join(root, "out.mp4"),
-        ),
-      ).rejects.toMatchObject({ name: "MixedCaptureModesError" });
-      expect(rendered).toHaveBeenCalledTimes(2);
-      expect(stitched).not.toHaveBeenCalled();
+      const done = renderSpan(
+        root,
+        { fps: 30, width: 160, height: 90, format: "mp4" },
+        { startSeconds: 0 },
+        join(root, "out.mp4"),
+      );
+      await done.catch(() => undefined);
+      return { rendered: rendered.mock.calls.length, stitched: stitched.mock.calls.length, done };
     } finally {
       planned.mockRestore();
       rendered.mockRestore();
       stitched.mockRestore();
       rmSync(root, { recursive: true, force: true });
     }
-  });
+  }
 
   // fails without the fix: renderSpan drops config.abortSignal when calling renderChunk.
   it("forwards config.abortSignal into renderChunk", async () => {
@@ -113,6 +128,7 @@ describe("renderSpan capture modes", () => {
         join(planDir, "meta", "chunks.json"),
         JSON.stringify([{ index: 0, startFrame: 0, endFrame: 15 }]),
       );
+      writeFileSync(join(planDir, "meta", "encoder.json"), "{}");
       return { totalFrames: 15 };
     }) as unknown as typeof planModule.plan);
     const seenOptions: Array<renderChunkModule.RenderChunkOptions | undefined> = [];
@@ -160,6 +176,7 @@ describe("renderSpan capture modes", () => {
         join(planDir, "meta", "chunks.json"),
         JSON.stringify([{ index: 0, startFrame: 0, endFrame: 15 }]),
       );
+      writeFileSync(join(planDir, "meta", "encoder.json"), "{}");
       return { totalFrames: 15 };
     }) as unknown as typeof planModule.plan);
     const cancel = new AbortController();
