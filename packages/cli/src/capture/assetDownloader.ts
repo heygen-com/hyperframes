@@ -416,9 +416,6 @@ export async function downloadAssets(
     for (const a of catalogedAssets) {
       if (a.type !== "Image" && a.type !== "Background") continue;
       if (!a.url.startsWith("http")) continue;
-      // Skip junk
-      if (a.url.includes("pixel") || a.url.includes("beacon") || a.url.includes("analytics"))
-        continue;
       if (a.url.includes("/favicon")) continue;
       // Download images from standard img/video contexts + CSS backgrounds (for hero sections, feature illustrations)
       const hasGoodContext = a.contexts.some(

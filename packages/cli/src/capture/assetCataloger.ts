@@ -101,7 +101,9 @@ export async function catalogAssets(page: Pick<Page, "evaluate">): Promise<Catal
       if (url.length > 50000) return;
       // Filter tracking pixels and analytics
       var lurl = url.toLowerCase();
-      if (lurl.indexOf('analytics.') > -1 || lurl.indexOf('adsct') > -1 || lurl.indexOf('pixel.') > -1 || lurl.indexOf('tracking.') > -1 || lurl.indexOf('pdscrb.') > -1 || lurl.indexOf('doubleclick') > -1 || lurl.indexOf('googlesyndication') > -1 || lurl.indexOf('facebook.com/tr') > -1 || lurl.indexOf('bat.bing') > -1 || lurl.indexOf('clarity.ms') > -1) return;
+      var host = new URL(url).hostname;
+      if (host.indexOf('analytics.') > -1 || host.indexOf('pixel.') > -1 || host.indexOf('beacon.') > -1 || host.indexOf('tracking.') > -1) return;
+      if (lurl.indexOf('adsct') > -1 || lurl.indexOf('pdscrb.') > -1 || lurl.indexOf('doubleclick') > -1 || lurl.indexOf('googlesyndication') > -1 || lurl.indexOf('facebook.com/tr') > -1 || lurl.indexOf('bat.bing') > -1 || lurl.indexOf('clarity.ms') > -1) return;
       if (lurl.indexOf('bci=') > -1 && lurl.indexOf('twpid=') > -1) return;
       if (lurl.indexOf('cachebust=') > -1 || lurl.indexOf('event_id=') > -1) return;
       // Filter CSS fragment references to SVG filter IDs (not real downloadable assets)
