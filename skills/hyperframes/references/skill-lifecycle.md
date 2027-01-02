@@ -17,7 +17,7 @@ Without `--skip-skills`, `npx hyperframes init` installs the core set when it is
 
 ## Stale-skills notice
 
-After `render`, `lint` and `validate`, the CLI prints `N HyperFrames skills out of date or missing` to stderr when the cached check finds stale skills, so an agent run without a terminal sees it too. It is off in CI, in dev, with `HYPERFRAMES_NO_UPDATE_CHECK=1` and with `HYPERFRAMES_SKIP_SKILLS=1`, and runs with `--json` too, since it only writes stderr and leaves `--json` stdout untouched.
+After `render`, `lint` and `validate`, the CLI prints `N HyperFrames skills out of date or missing` to stderr when the cached check finds stale skills, so an agent run without a terminal sees it too. It is off in CI, in dev, with `--json`, with `HYPERFRAMES_NO_UPDATE_CHECK=1`, and with `HYPERFRAMES_SKIP_SKILLS=1`.
 
 ## Diagnose, and what the person can run
 
