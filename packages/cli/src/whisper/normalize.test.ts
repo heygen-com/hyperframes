@@ -1389,6 +1389,21 @@ describe("patchCaptionHtml", () => {
       expect(html).not.toContain("emoji");
     });
 
+    it.each(["script", "TRANSCRIPT"])(
+      "leaves untimed const %s alone and fills the caption list",
+      (name) => {
+        const titles = `const ${name} = ["Sketch", "Design", "Launch"];`;
+        const html = `<script>${titles}\nvar WORDS = [{ text: "demo", start: 0, end: 1 }];</script>`;
+        const dir = write("index.html", html);
+
+        expect(patchCaptionHtml(dir, words).filled).toEqual(["index.html"]);
+        const result = readFileSync(join(dir, "index.html"), "utf8");
+        expect(result).toContain(titles);
+        expect(result).not.toContain("demo");
+        expect(result).toContain('"Hello"');
+      },
+    );
+
     it("still writes full words (with ids) into the examples' `const script`", () => {
       const dir = write("captions.html", `<script>const script = [];</script>`);
       expect(patchCaptionHtml(dir, words).filled).toEqual(["captions.html"]);
