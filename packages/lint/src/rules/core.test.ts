@@ -46,6 +46,11 @@ describe("inline script syntax attribute semantics", () => {
     ["type=application/json", `{"value":1}`],
     ["type=importmap", `{"imports":{"pkg":"./pkg.js"}}`],
     ["type=application/hyperframes-slideshow+json", `{"slides":[]}`],
+    ["type=application/ld+json", `{"@context":"https://schema.org","@type":"VideoObject"}`],
+    ["type=text/plain", `Hello world`],
+    ["type=text/template", `<li class="row">{{name}}</li>`],
+    ["type=text/csv", `Year 2020,5`],
+    ["type=text/markdown", `# Launch day`],
     ['type="module" type="text/javascript"', `import value from "pkg"; await value;`],
   ])("recognizes the exempt script type in %s", async (attrs, content) => {
     const result = await lintHyperframeHtml(`<script ${attrs}>${content}</script>`);
@@ -60,6 +65,7 @@ describe("inline script syntax attribute semantics", () => {
     `data-note=">" data-src="external.js"`,
     'type="text/javascript" type="module"',
     'type=""',
+    'type=" Application/JavaScript "',
   ])("checks classic inline syntax despite metadata in %s", async (attrs) => {
     const result = await lintHyperframeHtml(`<script ${attrs}>const = broken;</script>`);
     expect(result.findings.filter((f) => f.code === "invalid_inline_script_syntax")).toHaveLength(

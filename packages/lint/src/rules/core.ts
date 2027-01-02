@@ -11,7 +11,6 @@ import postcss from "postcss";
 import { parseCss } from "@hyperframes/parsers/postcss";
 import { styleRoot } from "../styleRoots";
 import selectorParser from "postcss-selector-parser";
-import { GLSL_SCRIPT_TYPES } from "../shaderDomains";
 import { MAX_EXPANDED_COMPOSITION_BYTES } from "../sizeLimits";
 import {
   matchHtmlBodyCssWidthFirst,
@@ -25,6 +24,7 @@ import {
   stripJsComments,
   stripStringLiterals,
   blankInlinedLibraries,
+  executableScriptType,
   extractCompositionIdsFromCss,
   extractTimelineRegistryKeys,
   getInlineScriptSyntaxError,
@@ -33,14 +33,6 @@ import {
   TIMELINE_REGISTRY_ASSIGN_PATTERN,
   TIMELINE_REGISTRY_OBJECT_LITERAL_PATTERN,
 } from "../utils";
-
-const SCRIPT_SYNTAX_EXEMPT_TYPES = new Set([
-  "application/json",
-  "application/hyperframes-slideshow+json",
-  "importmap",
-  "module",
-  ...GLSL_SCRIPT_TYPES,
-]);
 
 const END_TAG_PATTERN = /<\/(div|section|main|article|template|svg|g)(?=[\s/>])/gi;
 const RAW_TEXT_ELEMENTS = new Set(["script", "style", "textarea", "title"]);
@@ -930,7 +922,8 @@ export const coreRules: Array<(ctx: LintContext) => HyperframeLintFinding[]> = [
     for (const script of scripts) {
       const tag = `<script ${script.attrs}>`;
       const type = readDecodedAttr(tag, "type")?.trim().toLowerCase() ?? "";
-      if (readDecodedAttr(tag, "src") !== null || SCRIPT_SYNTAX_EXEMPT_TYPES.has(type)) continue;
+      if (readDecodedAttr(tag, "src") !== null) continue;
+      if (type === "module" || !executableScriptType(type)) continue;
       const syntaxError = getInlineScriptSyntaxError(script.content);
       if (!syntaxError) continue;
       findings.push({
