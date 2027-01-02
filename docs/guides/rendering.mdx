@@ -35,6 +35,17 @@ npx hyperframes render --output final.mp4
 
 If you omit `--output`, HyperFrames writes the result under `renders/`.
 
+A render never replaces a file your project uses, such as a clip, image or page. When `--output` names one, the render
+stops before it starts with "The project uses this output as an input. Choose a different output path." When HyperFrames
+only finds the conflict as it saves, it keeps the original, saves the render beside it under a free numbered name such as
+`final (2).mp4`, and prints "Kept the original. Saved the render as …". Batch renders do the same for each row and
+report the path each one used.
+
+`png-sequence` and `hls` renders write into a folder. You can reuse that folder when it is empty or still holds an
+earlier export from HyperFrames 0.10.83 or later that nobody changed. If you added, edited or removed files in it, or
+an older version made it, the render stops with "The output folder contains files outside the last export. Choose
+another output folder."
+
 The normal workflow is:
 
 ```bash
