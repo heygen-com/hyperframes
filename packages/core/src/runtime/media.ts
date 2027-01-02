@@ -584,25 +584,37 @@ const MIN_NATIVE_PLAYBACK_RATE = 1 / 16;
 const VIDEO_LEAD_HOLD_SECONDS = 0.1;
 const heldAhead = new WeakSet<HTMLMediaElement>();
 
-// Where a browser reports presented frames, a video nearing its out-point is paused on the last
-// frame before it, so a cut shows every frame up to the out-point and none past it.
+// Where a browser reports presented frames, a video is paused on the last one before its out-point, so a cut shows
+// none past it. Told by the picture: iOS can leave currentTime seconds behind what it shows.
 const OUT_POINT_WATCH_SECONDS = 0.5;
-const outPointWatch = new WeakMap<HTMLMediaElement, number>();
+const outPointWatch = new WeakMap<HTMLMediaElement, { outPoint: number }>();
 const heldAtOutPoint = new WeakMap<HTMLMediaElement, number>();
 const lastFrameBefore = new WeakMap<HTMLMediaElement, { outPoint: number; at: number }>();
 const reportsFrames = (el: HTMLMediaElement): el is HTMLVideoElement =>
   typeof (el as HTMLVideoElement).requestVideoFrameCallback === "function";
 
 function watchOutPoint(el: HTMLVideoElement, outPoint: number): void {
-  if (outPointWatch.get(el) === outPoint) return;
-  outPointWatch.set(el, outPoint);
+  if (outPointWatch.get(el)?.outPoint === outPoint) return;
+  const watch = { outPoint };
+  outPointWatch.set(el, watch);
   let previous: number | null = null;
   let shortestStep = Number.POSITIVE_INFINITY;
   let longestStep = 0;
   const onFrame = (_now: number, frame: VideoFrameCallbackMetadata) => {
-    if (outPointWatch.get(el) !== outPoint) return;
+    if (outPointWatch.get(el) !== watch) return;
     if (el.paused) {
       outPointWatch.delete(el);
+      return;
+    }
+    const windowSeconds = OUT_POINT_WATCH_SECONDS * Math.max(1, el.playbackRate);
+    if (el.seeking || outPoint - frame.mediaTime > windowSeconds) {
+      if (previous !== null) {
+        previous = null;
+        shortestStep = Number.POSITIVE_INFINITY;
+        longestStep = 0;
+        lastFrameBefore.delete(el);
+      }
+      el.requestVideoFrameCallback(onFrame);
       return;
     }
     // A seek between two frames is not a frame step; a dropped frame or an uneven cadence is a longer one.
@@ -978,14 +990,7 @@ export function syncRuntimeMedia(params: {
       if (el.tagName === "VIDEO" && !isHeldVideoTail) {
         const outPoint = mediaSourceTimeAt(clip, clip.end);
         const watched = reportsFrames(el);
-        if (
-          watched &&
-          playing &&
-          !clip.loop &&
-          !el.paused &&
-          outPoint - currentElTime <= OUT_POINT_WATCH_SECONDS * baseRate
-        )
-          watchOutPoint(el, outPoint);
+        if (watched && playing && !clip.loop && !el.paused) watchOutPoint(el, outPoint);
         const atOutPoint = heldAtOutPoint.get(el) === outPoint;
         // A loop's playhead wraps before its element, so its offset jumps by a lap: steering owns loops.
         const ahead =

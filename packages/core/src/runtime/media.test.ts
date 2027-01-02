@@ -2986,13 +2986,17 @@ describe("syncRuntimeMedia", () => {
         el.pause = vi.fn(() =>
           Object.defineProperty(el, "paused", { value: true, writable: true, configurable: true }),
         );
+        el.play = vi.fn(() => {
+          Object.defineProperty(el, "paused", { value: false, writable: true, configurable: true });
+          return Promise.resolve();
+        });
         const pending: VideoFrameRequestCallback[] = [];
         el.requestVideoFrameCallback = vi.fn((callback: VideoFrameRequestCallback) => {
           pending.push(callback);
           return pending.length;
         });
-        const present = (mediaTime: number) => {
-          el.currentTime = mediaTime;
+        const present = (mediaTime: number, clock = mediaTime) => {
+          el.currentTime = clock;
           const frame = { mediaTime } as VideoFrameCallbackMetadata;
           pending.splice(0).forEach((callback) => callback(0, frame));
         };
@@ -3035,6 +3039,69 @@ describe("syncRuntimeMedia", () => {
         expect(el.pause).toHaveBeenCalledTimes(1);
       });
 
+      it("stops the picture at the out-point while currentTime stands far behind it", () => {
+        const { clip, el, present } = reportingVideo();
+        el.currentTime = 1;
+        tick(clip, 1);
+        for (const shown of [8.9, 8.99, 9.9167]) present(shown, 1);
+        expect(el.pause).not.toHaveBeenCalled();
+        present(9.9583, 1);
+        expect(el.pause).toHaveBeenCalledTimes(1);
+      });
+
+      it("does not take a frame shown during a seek for the end", () => {
+        const { clip, el, present } = reportingVideo();
+        el.currentTime = 9.6;
+        tick(clip, 9.6);
+        present(9.7);
+        present(9.7833);
+        Object.defineProperty(el, "seeking", { value: true, configurable: true });
+        present(9.99);
+        expect(el.pause).not.toHaveBeenCalled();
+        Object.defineProperty(el, "seeking", { value: false });
+        present(9.875);
+        present(9.9167);
+        expect(el.pause).not.toHaveBeenCalled();
+        present(9.9583);
+        expect(el.pause).toHaveBeenCalledTimes(1);
+      });
+
+      it("learns the last frame at the slowest native playback rate", () => {
+        const { clip, el, present } = reportingVideo();
+        el.currentTime = 1;
+        syncRuntimeMedia({
+          clips: [clip],
+          timeSeconds: 1,
+          playing: true,
+          playbackRate: 1 / 16,
+          getCompositionDuration: () => 30,
+        });
+        expect(el.playbackRate).toBe(1 / 16);
+        present(9.9167, 1);
+        expect(el.pause).not.toHaveBeenCalled();
+        present(9.9583, 1);
+        expect(el.pause).toHaveBeenCalledTimes(1);
+      });
+
+      it("ignores an earlier watch after seeking back to the same clip", () => {
+        const { clip, el, present } = reportingVideo();
+        el.currentTime = 9.6;
+        tick(clip, 9.6);
+        present(9.7);
+        present(9.7833);
+        tick(clip, 2);
+        expect(el.currentTime).toBe(mediaElementTime(2));
+        expect(el.paused).toBe(false);
+        vi.mocked(el.pause).mockClear();
+        tick(clip, 2.016);
+        expect(el.requestVideoFrameCallback).toHaveBeenCalledTimes(4);
+        present(9.875, 2);
+        present(9.9167, 2);
+        expect(el.pause).not.toHaveBeenCalled();
+        present(9.9583, 2);
+        expect(el.pause).toHaveBeenCalledTimes(1);
+      });
+
       it("plays a held video again once a seek takes the playhead back", () => {
         const { clip, el, present } = reportingVideo();
         el.currentTime = 9.6;
@@ -3042,10 +3109,6 @@ describe("syncRuntimeMedia", () => {
         present(9.9167);
         present(9.9583);
         expect(el.pause).toHaveBeenCalledTimes(1);
-        el.play = vi.fn(() => {
-          Object.defineProperty(el, "paused", { value: false, writable: true, configurable: true });
-          return Promise.resolve();
-        });
         tick(clip, 2);
         expect(el.currentTime).toBe(mediaElementTime(2));
         expect(el.play).toHaveBeenCalledTimes(1);
