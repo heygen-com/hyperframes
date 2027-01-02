@@ -182,6 +182,7 @@ export {
   AUDIO_GROUP_RENDER_ID_ATTR,
   HF_HELD_POSTER_ATTR,
   MEDIA_RENDER_ID_ATTR,
+  PAGE_READS_VIDEO_ATTR,
   assignMediaRenderIds,
 } from "./compiler/mediaRenderIds";
 

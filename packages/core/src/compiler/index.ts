@@ -143,6 +143,7 @@ export { CSS_URL_RE, PATH_ATTRS, isNonRelativeUrl, isPathInside } from "./assetP
 export {
   AUDIO_GROUP_RENDER_ID_ATTR,
   MEDIA_RENDER_ID_ATTR,
+  PAGE_READS_VIDEO_ATTR,
   assignMediaRenderIds,
 } from "./mediaRenderIds";
 

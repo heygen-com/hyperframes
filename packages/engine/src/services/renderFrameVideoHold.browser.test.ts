@@ -80,99 +80,84 @@ describe.skipIf(!hasBrowser)("videos the render replaces with extracted frames",
     }
   }, 60_000);
 
-  it("tell the page their size and that they are ready, and fire load events only beside a canvas", async () => {
-    const script = `<script>
-      const v = document.querySelector("video"); window.seen = [v.videoWidth, v.videoHeight, v.readyState];
-      for (const type of ["loadedmetadata", "loadeddata", "canplay"]) v.addEventListener(type, () => seen.push(type));
-    </script>`;
-    const seenOn = async (body: string) => {
-      const page = await browser.newPage();
-      try {
-        const size = { id: "cut", width: 640, height: 360 };
-        await page.evaluateOnNewDocument(holdRenderFrameVideos, ["cut"], "data-hf-render-id", [
-          size,
-        ]);
-        await page.goto(pageUrl(`<video id="cut" src="/a.mp4"></video>${body}${script}`));
-        await page.evaluate(() =>
-          (window as Window & { __hfHeldVideosLoaded?: () => void }).__hfHeldVideosLoaded?.(),
-        );
-        return await page.evaluate(() => (window as Window & { seen?: unknown[] }).seen);
-      } finally {
-        await page.close();
-      }
-    };
-    expect(await seenOn("")).toEqual([640, 360, 4]);
-    expect(await seenOn("<canvas></canvas>")).toEqual([
-      640,
-      360,
-      4,
-      "loadedmetadata",
-      "loadeddata",
-      "canplay",
-    ]);
-  }, 60_000);
-
-  it("pass each load event to the page once, until the video is given another file", async () => {
+  /** Runs `script` on a page with one held video, tells it the video loaded, and returns `window.seen`. */
+  async function seenOn(
+    script: string,
+    { clip = "/a.mp4", done = "true", html = "<html data-hf-reads-video>" } = {},
+  ): Promise<unknown[]> {
     const page = await browser.newPage();
     try {
       const size = { id: "cut", width: 640, height: 360 };
-      await page.evaluateOnNewDocument(holdRenderFrameVideos, ["cut"], "data-hf-render-id", [size]);
-      await page.goto(pageUrl(`<video id="cut"></video><canvas></canvas>`));
-      const seen = await page.evaluate(() => {
-        const video = document.querySelector("video")!;
-        const fire = (type: string) => video.dispatchEvent(new Event(type));
-        const counts: number[] = [];
-        let loaded = 0;
-        video.onloadeddata = () => loaded++;
-        // What Chrome sends once a canplay handler calls play().
-        video.addEventListener("canplay", () => fire("loadeddata"));
-        fire("canplay");
-        counts.push(loaded);
-        (window as Window & { __hfHeldVideosLoaded?: () => void }).__hfHeldVideosLoaded?.();
-        fire("canplay");
-        fire("loadeddata");
-        counts.push(loaded);
-        fire("emptied");
-        fire("loadeddata");
-        return [...counts, loaded];
-      });
-      expect(seen).toEqual([1, 1, 2]);
+      await page.evaluateOnNewDocument(
+        holdRenderFrameVideos,
+        ["cut"],
+        "data-hf-render-id",
+        [size],
+        "data-hf-reads-video",
+      );
+      await page.goto(
+        pageUrl(`${html}<video id="cut" muted src="${clip}"></video><canvas></canvas>`),
+      );
+      // As in an export: told right after the page's scripts, before any event their calls queued.
+      await page.evaluate(
+        `window.seen = []; window.v = document.querySelector("video"); ${script};
+        Promise.resolve().then(window.__hfHeldVideosLoaded)`,
+      );
+      await page.waitForFunction(done, { timeout: 10_000 });
+      return (await page.evaluate("window.seen")) as unknown[];
     } finally {
       await page.close();
     }
+  }
+
+  const listen = (types: string) =>
+    `for (const type of ${JSON.stringify(types.split(" "))}) v.addEventListener(type, () => seen.push(type))`;
+  const loaded = ["loadedmetadata", "loadeddata", "canplay"];
+  const reloaded = ["emptied", "loadstart", ...loaded];
+
+  it("tell the page their size, that they are ready and that they have loaded", async () => {
+    const script = `seen.push(v.videoWidth, v.videoHeight, v.readyState); ${listen(loaded.join(" "))}`;
+    expect(await seenOn(script)).toEqual([640, 360, 4, ...loaded]);
   }, 60_000);
 
-  it.skipIf(!hasFfmpeg)(
-    "run a canplay handler that calls play() once, as a browser does",
-    async () => {
-      const clip = spawnSync(
+  it("stay without a size on a page whose scripts read no video", async () => {
+    const script = `seen.push(v.videoWidth, v.videoHeight, v.readyState); ${listen(loaded.join(" "))}`;
+    expect(await seenOn(script, { html: "<html>" })).toEqual([0, 0, 0]);
+  }, 60_000);
+
+  it.each([
+    ["load()", "v.load()"],
+    ["a new file", 'v.src = "/b.mp4"'],
+    ["the same file again", "v.src = v.src"],
+  ])(
+    "send a page that reloads with %s its events once, after the reload's own",
+    async (_how, reload) => {
+      const done = 'window.seen.includes("canplay")';
+      expect(await seenOn(`${listen(reloaded.join(" "))}; ${reload}`, { done })).toEqual(reloaded);
+    },
+    60_000,
+  );
+
+  it("send the events again when the page loads the same file again later", async () => {
+    const again = `v.addEventListener("canplay", () => v.load(), { once: true })`;
+    const done = 'window.seen.filter((type) => type === "canplay").length === 2';
+    expect(await seenOn(`${listen(reloaded.join(" "))}; ${again}`, { done })).toEqual([
+      ...loaded,
+      ...reloaded,
+    ]);
+  }, 60_000);
+
+  it.skipIf(!hasFfmpeg).each(["", "v.load()"])(
+    "run a canplay handler that calls play() once, as a browser does (setup: %j)",
+    async (setup) => {
+      const webm = spawnSync(
         getFfmpegBinary(),
         "-v error -f lavfi -i color=red:s=16x16:r=10:d=1 -c:v libvpx -f webm -".split(" "),
       ).stdout.toString("base64");
-      const page = await browser.newPage();
-      try {
-        const size = { id: "cut", width: 16, height: 16 };
-        await page.evaluateOnNewDocument(holdRenderFrameVideos, ["cut"], "data-hf-render-id", [
-          size,
-        ]);
-        await page.goto(pageUrl(`<video id="cut" muted></video><canvas></canvas>`));
-        const calls = await page.evaluate(async (src) => {
-          const video = document.querySelector("video")!;
-          video.src = src;
-          let count = 0;
-          const playing = new Promise((resolve) => (video.onplaying = resolve));
-          video.addEventListener("canplay", () => {
-            count++;
-            void video.play();
-          });
-          (window as Window & { __hfHeldVideosLoaded?: () => void }).__hfHeldVideosLoaded?.();
-          await playing;
-          return count;
-        }, `data:video/webm;base64,${clip}`);
-        expect(calls).toBe(1);
-      } finally {
-        await page.close();
-      }
+      const script = `v.addEventListener("canplay", () => { seen.push("canplay"); void v.play(); });
+        v.onplaying = () => (window.playing = true); ${setup}`;
+      const clip = `data:video/webm;base64,${webm}`;
+      expect(await seenOn(script, { clip, done: "window.playing === true" })).toEqual(["canplay"]);
     },
     60_000,
   );

@@ -70,6 +70,7 @@ import {
   assignBundledRuntimeCompositionIds,
   assignMediaRenderIds,
   MEDIA_RENDER_ID_ATTR,
+  PAGE_READS_VIDEO_ATTR,
   dropAuthoredCompositionFiles,
   loadsCompositionFile,
   type BundledHostCompositionIdentity,
@@ -772,6 +773,28 @@ export function detectShaderTransitionUsage(html: string): boolean {
     if (SHADER_TRANSITION_USAGE_PATTERN.test(content)) return true;
   }
 
+  return false;
+}
+
+/** Calls and library names that hand a video's pixels to a canvas or the graphics card. */
+const VIDEO_PIXEL_READ_PATTERN =
+  /\b(?:drawImage|createPattern|createImageBitmap|tex(?:Sub)?Image[23]D|copyExternalImageToTexture|importExternalTexture|VideoFrame|Konva|[fF]abric|createVideo)\b|[tT]extures?\s*[.(]/;
+/** By its name a library, which has such calls whether or not the page uses them. */
+const LIBRARY_FILE_PATTERN = /\.(?:min|global)\.js$/i;
+
+function projectScript(src: string, projectDir: string): string {
+  const path = resolve(projectDir, src.split(/[?#]/)[0]!);
+  if (isNonRelativeUrl(src) || LIBRARY_FILE_PATTERN.test(path)) return "";
+  return isPathInside(path, projectDir) && existsSync(path) ? readTextFile(path) : "";
+}
+
+/** Whether the page's own scripts may draw a video into a canvas. Run before libraries are inlined. */
+export function detectVideoPixelReads(html: string, projectDir: string): boolean {
+  for (const { attrs, body } of inlineScriptBlocks(html)) {
+    const src = /\bsrc\s*=\s*["']?([^"'\s>]+)/i.exec(attrs)?.[1];
+    const source = src ? projectScript(src, projectDir) : stripCompilerMountBootstrap(body);
+    if (VIDEO_PIXEL_READ_PATTERN.test(stripJsComments(source))) return true;
+  }
   return false;
 }
 
@@ -2972,7 +2995,10 @@ async function compileWithAssets(
   // media upfront for frame capture. Users add this to reduce browser memory in
   // preview, but it causes the headless renderer to never load the media, leading
   // to 45s timeout failures.
-  const sanitizedHtml = stripPreloadNone(inlinedHtml);
+  const inlinedForRender = stripPreloadNone(inlinedHtml);
+  const sanitizedHtml = detectVideoPixelReads(inlinedForRender, projectDir)
+    ? inlinedForRender.replace(/<html\b/i, `<html ${PAGE_READS_VIDEO_ATTR}=""`)
+    : inlinedForRender;
   const renderModeHints = detectRenderModeHints(sanitizedHtml, options.pageMotionBlur);
   const hasShaderTransitions = detectShaderTransitionUsage(sanitizedHtml);
   // Detected BEFORE inlineExternalScripts: GSAP's own source contains
