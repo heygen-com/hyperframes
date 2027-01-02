@@ -2350,6 +2350,100 @@ export function readExpandedTweens(script: string): ExpandedRead | null {
   }
 }
 
+interface TimelineDeclaration {
+  initializer: acorn.Node;
+  timelineCall: acorn.Node;
+  /** The chained calls, last one first. */
+  chain: acorn.Node[];
+  statement: acorn.Node;
+  siblings: acorn.Statement[];
+}
+
+/** The first statement that declares or assigns `timelineVar` outside any larger expression. */
+function findTimelineDeclaration(
+  script: string,
+  timelineVar: string,
+): TimelineDeclaration | undefined {
+  const found: TimelineDeclaration[] = [];
+  const check = (target: acorn.Node, initializer: any, ancestors: acorn.Node[]) => {
+    const timelineCall: acorn.Node | null = unwrapGsapTimelineCall(initializer);
+    if (!timelineCall || script.slice(target.start, target.end) !== timelineVar) return;
+    const [block, statement] = ancestors.slice(-3);
+    if (!statement || !block || !("body" in block) || !Array.isArray(block.body)) return;
+    if (!block.body.includes(statement)) return;
+    const chain: acorn.Node[] = [];
+    for (let call = initializer; call !== timelineCall; call = call.callee.object) chain.push(call);
+    found.push({ initializer, timelineCall, chain, statement, siblings: block.body });
+  };
+  acornWalk.ancestor(parseProgram(script), {
+    VariableDeclarator: (node, _state, ancestors) => check(node.id, node.init, ancestors),
+    AssignmentExpression: (node, _state, ancestors) => check(node.left, node.right, ancestors),
+  });
+  return found[0];
+}
+
+/**
+ * The source around a timeline that no `tl.` call follows, so its `window.__timelines[id] = tl` line stays.
+ * Null when a call among the `readCount` the caller read cannot be told apart from the code around it:
+ * keeping that code would write the call twice. `declared` is the source up to the timeline call.
+ */
+export function readIdleTimeline(
+  script: string,
+  timelineVar: string,
+  declared: string | undefined,
+  readCount: number,
+): Pick<ParsedGsap, "preamble" | "postamble"> | null {
+  if (declared === undefined) return null;
+  try {
+    const declaration = findTimelineDeclaration(script, timelineVar);
+    if (!declaration) return null;
+    const { initializer, timelineCall, chain, statement, siblings } = declaration;
+    if (script.lastIndexOf(`${timelineVar}.`) >= statement.end) return null;
+
+    const calls: acorn.Node[] = readModel(script).calls.map((call) => call.node);
+    const isSameCall = (a: acorn.Node, b: acorn.Node) => a.start === b.start && a.end === b.end;
+    const unchained = calls.filter((call) => !chain.some((link) => isSameCall(link, call)));
+    const chainIsRead = calls.length === readCount;
+    if (!chainIsRead && unchained.length !== readCount) return null;
+    const moved = chainIsRead ? calls.length - unchained.length : 0;
+    // Read calls move below the statement, so nothing left in it may come after them.
+    if (!chain.slice(0, moved).every((link) => calls.some((call) => isSameCall(link, call))))
+      return null;
+    if (moved > 0 && /[^\s;]/.test(script.slice(initializer.end, statement.end))) return null;
+
+    const readStatements = new Set<acorn.Statement>();
+    for (const call of unchained) {
+      const holder = siblings.find(
+        (s) =>
+          s.type === "ExpressionStatement" &&
+          s.expression.type === "CallExpression" &&
+          s.start === call.start &&
+          call.end <= s.end,
+      );
+      if (!holder) return null;
+      if (holder.start > statement.start) readStatements.add(holder);
+      else if (holder.start >= declared.length) return null;
+    }
+
+    const kept = [...chain, timelineCall][moved] ?? timelineCall;
+    const preamble = script.slice(0, kept.end) + script.slice(initializer.end, statement.end);
+    let postamble = "";
+    let from = statement.end;
+    siblings.forEach((sibling, i) => {
+      if (!readStatements.has(sibling)) return;
+      postamble += script.slice(from, sibling.start);
+      from = sibling.end;
+      // Without its own semicolon, the statement before would run on into the one after.
+      const before = siblings[i - 1];
+      if (!before || before === statement || readStatements.has(before)) return;
+      if (script[before.end - 1] !== ";") postamble += ";";
+    });
+    return { preamble, postamble: (postamble + script.slice(from)).trim() };
+  } catch {
+    return null; // too deep to walk: the caller's own split stands
+  }
+}
+
 function parseGsapScriptAcornUncached(script: string): ParsedGsap {
   try {
     const model = readModel(script);
@@ -2376,7 +2470,13 @@ function parseGsapScriptAcornUncached(script: string): ParsedGsap {
       }
     }
 
-    const result: ParsedGsap = { animations, timelineVar, preamble, postamble };
+    const idle = readIdleTimeline(script, timelineVar, timelineMatch?.[0], animations.length);
+    const result: ParsedGsap = {
+      animations,
+      timelineVar,
+      preamble: idle?.preamble ?? preamble,
+      postamble: idle?.postamble ?? postamble,
+    };
     if (detection.timelineCount > 1) result.multipleTimelines = true;
     if (detection.timelineCount > 0 && detection.ref === null)
       result.unsupportedTimelinePattern = true;

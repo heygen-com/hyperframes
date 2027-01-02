@@ -72,6 +72,7 @@ import {
 import type { PropertyGroupName } from "./gsapConstants";
 import { BUILTIN_VAR_KEYS, DROPPED_VAR_KEYS, EXTRAS_KEYS, isTweenConfigKey } from "./gsapConstants";
 import { clipTweenMatcher, hasExplicitTime } from "./clipTweens";
+import { readIdleTimeline } from "./gsapParserAcorn";
 import {
   findObjectArrayKeyframeIndex,
   getCompatibleObjectArrayKeyframeTiming,
@@ -1333,7 +1334,13 @@ export function parseGsapScript(script: string): ParsedGsap {
       }
     }
 
-    const result: ParsedGsap = { animations, timelineVar, preamble, postamble };
+    const idle = readIdleTimeline(script, timelineVar, timelineMatch?.[0], animations.length);
+    const result: ParsedGsap = {
+      animations,
+      timelineVar,
+      preamble: idle?.preamble ?? preamble,
+      postamble: idle?.postamble ?? postamble,
+    };
     if (detection.timelineCount > 1) result.multipleTimelines = true;
     if (detection.timelineCount > 0 && detection.ref === null)
       result.unsupportedTimelinePattern = true;
