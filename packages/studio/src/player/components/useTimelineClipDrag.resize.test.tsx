@@ -50,6 +50,7 @@ function renderResizeHarness(
   document.body.append(scroll);
   const onResizeElement = vi.fn();
   const onMoveElement = vi.fn();
+  const onGestureEnd = vi.fn();
   const onBlockedEditAttempt = vi.fn();
   const onResizeElements = vi.fn().mockResolvedValue(undefined);
   let setResizingClip: ((s: ResizingClipState | null) => void) | null = null;
@@ -66,6 +67,7 @@ function renderResizeHarness(
       trackOrderRef: { current: [0, 1] },
       onResizeElement,
       onMoveElement,
+      onGestureEnd,
       onBlockedEditAttempt,
       onResizeElements: options.wireGroupResize === false ? undefined : onResizeElements,
       setShowPopover: vi.fn(),
@@ -90,6 +92,7 @@ function renderResizeHarness(
   return {
     onResizeElement,
     onMoveElement,
+    onGestureEnd,
     onBlockedEditAttempt,
     onResizeElements,
     setPointerCapture,
@@ -312,6 +315,16 @@ describe("useTimelineClipDrag — gesture lifecycle", () => {
     h.unmount();
   });
 
+  it("ends a selection click without committing a move", async () => {
+    const a = el("a");
+    const h = renderResizeHarness([a], []);
+    h.startDrag(a, 7);
+    await h.dropPointer(7);
+    expect(h.onMoveElement).not.toHaveBeenCalled();
+    expect(h.onGestureEnd).toHaveBeenCalledWith(expect.objectContaining({ kind: "move" }), true);
+    h.unmount();
+  });
+
   it("commits the final drag position exactly once", async () => {
     const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
     const a = el("a", { duration: 2 });
@@ -321,6 +334,8 @@ describe("useTimelineClipDrag — gesture lifecycle", () => {
     await h.dropPointer(7);
     expect(h.onMoveElement).toHaveBeenCalledTimes(1);
     expect(h.onMoveElement).toHaveBeenCalledWith(a, expect.objectContaining({ start: 0.5 }));
+    expect(h.onGestureEnd).toHaveBeenCalledOnce();
+    expect(h.onGestureEnd).toHaveBeenCalledWith(expect.objectContaining({ kind: "move" }), false);
     expect(warnSpy).toHaveBeenCalledWith(
       expect.stringContaining("only single-clip onMoveElement wired"),
     );

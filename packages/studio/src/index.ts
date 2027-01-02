@@ -289,7 +289,7 @@ export type {
 export { TimelinePane } from "./components/nle/TimelinePane";
 export type { TimelinePaneProps } from "./components/nle/TimelinePane";
 export { TimelineEditProvider } from "./contexts/TimelineEditContext";
-export type { TimelineEditCallbacks } from "./player/components/timelineCallbacks";
+export type { TimelineClipGesture, TimelineEditCallbacks } from "./player/components/timelineCallbacks";
 export type { BlockedTimelineEditIntent } from "./player/components/timelineEditing";
 export {
   getTimelineEditCapabilities,

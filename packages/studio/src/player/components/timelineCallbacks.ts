@@ -49,6 +49,10 @@ export type TimelineLinkEdit =
   | { kind: "move-into-sync"; element: TimelineElement; start: number }
   | { kind: "slip-into-sync"; element: TimelineElement; mediaStart: number };
 
+export interface TimelineClipGesture {
+  kind: "move" | "resize" | "keyboard";
+  clipIds: readonly string[];
+}
 /** A coupled edit reads the same saved file for all its attributes and writes them together. */
 export type TimelineAttributeValue =
   | string
@@ -59,6 +63,9 @@ export type TimelineAttributeValue =
     };
 
 export interface TimelineEditCallbacks {
+  onGestureStart?: (gesture: TimelineClipGesture) => void;
+  /** Fires when a gesture hands off its edit, or ends without one. */
+  onGestureEnd?: (gesture: TimelineClipGesture, cancelled: boolean) => void;
   onMoveElement?: (
     element: TimelineElement,
     updates: TimelineAtomicMoveUpdates,
