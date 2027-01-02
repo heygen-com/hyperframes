@@ -180,7 +180,9 @@ function fallbackTemplate<T extends SceneTemplateLike>(
   if (scenes.length === 1 && (live !== 1 || isInsideScene(scenes[0]!.template, hostId))) {
     return scenes[0]!.template;
   }
-  return candidates.length === 1 && !scenes.length && !live ? candidates[0]!.template : undefined;
+  return candidates.length === 1 && !scenes.length && live !== 1
+    ? candidates[0]!.template
+    : undefined;
 }
 
 export function selectMountedTemplate<T extends SceneTemplateLike>(

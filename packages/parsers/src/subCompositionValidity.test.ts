@@ -122,6 +122,11 @@ describe("selectMountedTemplate", () => {
       "chip-template",
     ],
     ["the only scene beside repeated live scenes", live + live + scene("intro"), "intro-template"],
+    [
+      "the only helper beside repeated live scenes",
+      `${live}${live}<template id="row"><i>x</i></template>`,
+      "row",
+    ],
   ])("prefers %s over a live scene", (_, body, id) => {
     expect(select(body).template?.id).toBe(id);
   });
@@ -145,12 +150,9 @@ describe("selectMountedTemplate", () => {
     expect(select(mount + siblings).ambiguity).toContain("no scene matches credits");
   });
 
-  it.each([siblings, '<template id="row"><i>x</i></template>'])(
-    "refuses repeated live scenes beside %s",
-    (templates) => {
-      expect(select(live + live + templates).ambiguity).toContain("2 scenes are rooted at credits");
-    },
-  );
+  it("refuses repeated live scenes", () => {
+    expect(select(live + live + siblings).ambiguity).toContain("2 scenes are rooted at credits");
+  });
 
   it("does not take a noscript root for a live scene", () => {
     const fallback = `<noscript>${live}</noscript>`;
