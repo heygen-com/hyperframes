@@ -1592,10 +1592,16 @@ Only the compositions the project uses are linted: `index.html` and every file i
 `data-composition-src`, followed through the files they mount. A file under `compositions/` that
 nothing mounts (an installed block you have not placed yet) is left out, and one line says how
 many were; `--include-unmounted` lints them too. `--json` lists them in `unmountedCompositions`.
-`check` lints the same way and takes the same flag, and reports each file it left out as a
+A folder `check` takes the same flag. By default it uses the files loaded during browser sampling
+to catch unused templates and recognize scripted mounts. If sampling is incomplete, it keeps the
+static results. Each unused composition gets a
 `composition_unmounted` warning in its lint section: `compositions/<file> is not mounted from
 index.html, so it is not in the video.` The warning never fails the check, not even under
 `--strict`, so a project may keep unused drafts there.
+
+When you select an HTML page explicitly, `check` uses static mounts and excludes scenes mounted
+by other pages from this warning. Selecting a scene under `compositions/` warns once if no page
+mounts it.
 
 The linter catches missing attributes, missing adapter libraries (GSAP, Lottie,
 Three.js), and structural problems. [Troubleshooting](/help)

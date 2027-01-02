@@ -392,6 +392,7 @@ export interface MediaCopyFacts {
 }
 
 export interface CheckBrowserResult {
+  loadedCompositions?: string[];
   mediaCopies?: MediaCopyFacts;
   duration: number;
   layoutSamples: number[];

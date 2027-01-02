@@ -10,7 +10,7 @@ vi.mock("../telemetry/events.js", () => ({
 }));
 
 import { checkAuditDriver } from "./check.test-helpers.js";
-import { createCheckCommand } from "./check.js";
+import { createCheckCommand, resolveCheckProject } from "./check.js";
 import { consumeCommandResult } from "../utils/commandResult.js";
 import { runAuditGrid, runCheckPipeline } from "../utils/checkPipeline.js";
 import { lintProject } from "../utils/lintProject.js";
@@ -47,7 +47,7 @@ function project(files: Record<string, string>): ProjectDir {
 }
 
 const dependencies: CheckDependencies = {
-  lintProject: (dir, options) => lintProject(dir, undefined, {}, options),
+  lintProject: (dir, options, entry) => lintProject(dir, entry, {}, options),
   resolveMotionSpec: () => ({ kind: "none" }),
   runBrowserCheck: (_project, options, motion) => runAuditGrid(checkAuditDriver(), options, motion),
   writeSnapshot: async () => "",
@@ -60,7 +60,11 @@ const dependencies: CheckDependencies = {
 
 let extraLintWarning = false;
 
-async function check(target: ProjectDir, flags: string[] = []) {
+async function check(
+  target: ProjectDir,
+  flags: string[] = [],
+  runBrowserCheck = dependencies.runBrowserCheck,
+) {
   vi.restoreAllMocks();
   const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
   vi.spyOn(console, "error").mockImplementation(() => undefined);
@@ -70,8 +74,9 @@ async function check(target: ProjectDir, flags: string[] = []) {
       runPipeline: (resolved, options) =>
         runCheckPipeline(resolved, options, {
           ...dependencies,
-          lintProject: async (dir, lintOptions) => {
-            const result = await dependencies.lintProject(dir, lintOptions);
+          runBrowserCheck,
+          lintProject: async (dir, lintOptions, entry) => {
+            const result = await dependencies.lintProject(dir, lintOptions, entry);
             if (!extraLintWarning) return result;
             const [first, ...rest] = result.results;
             if (!first) return result;
@@ -105,6 +110,54 @@ const unmountedCodes = (findings: CheckFinding[]) =>
   findings.filter((finding) => finding.code === "composition_unmounted");
 
 describe("check on compositions index.html does not mount", () => {
+  it.each([
+    ["cafe\u0301", "café"],
+    ["café", "cafe\u0301"],
+  ])("matches %s on disk to a successful load of %s", async (file, reference) => {
+    const src = `compositions/${reference}.html`;
+    const target = project({
+      "index.html": scene("main", host("used", src)),
+      [`compositions/${file}.html`]: scene("used"),
+    });
+    const { printed } = await check(target, ["--json"], async (project, options, motion) => ({
+      ...(await dependencies.runBrowserCheck(project, options, motion)),
+      loadedCompositions: [src],
+    }));
+    expect(unmountedCodes(JSON.parse(printed).lint.findings)).toEqual([]);
+  });
+
+  it.each(["timeout", "skipped", "partial"])(
+    "keeps static warnings on a %s browser pass",
+    async (state) => {
+      const target = project({
+        "index.html": scene("main", host("used", "compositions/used.html")),
+        "compositions/used.html": scene("used"),
+        "compositions/spare.html": scene("spare"),
+      });
+      const { printed } = await check(
+        target,
+        ["--json"],
+        async (project, options, motion, deadline) => {
+          const loadedCompositions = ["compositions/spare.html"];
+          if (state === "partial") {
+            deadline?.keepPartial(() => ({ loadedCompositions }));
+            throw new Error("Browser timed out");
+          }
+          const browser = await dependencies.runBrowserCheck(project, options, motion);
+          return {
+            ...browser,
+            loadedCompositions,
+            skipped: state === "skipped",
+            renderReadyTimedOut: state === "timeout",
+          };
+        },
+      );
+      expect(unmountedCodes(JSON.parse(printed).lint.findings).map((f) => f.sourceFile)).toEqual([
+        "compositions/spare.html",
+      ]);
+    },
+  );
+
   it("reports each one as a warning naming the file in --json", async () => {
     const target = project({
       "index.html": scene("main", host("used", "compositions/used.html")),
@@ -137,6 +190,24 @@ describe("check on compositions index.html does not mount", () => {
     });
 
     expect(unmountedCodes(await lintFindings(target))).toEqual([]);
+  });
+
+  it("checks the selected page when an unused scene exceeds the bundle limit", async () => {
+    const target = project({
+      "index.html": scene("wide"),
+      "index.9x16.html": scene("tall"),
+      "compositions/draft.html": scene("draft") + " ".repeat(16 * 1024 * 1024),
+    });
+    const browser = vi.fn(dependencies.runBrowserCheck);
+    const { printed } = await check(
+      resolveCheckProject(join(target.dir, "index.9x16.html")),
+      ["--json"],
+      browser,
+    );
+    expect(unmountedCodes(JSON.parse(printed).lint.findings)).toMatchObject([
+      { code: "composition_unmounted", severity: "warning", sourceFile: "compositions/draft.html" },
+    ]);
+    expect(browser).toHaveBeenCalledOnce();
   });
 
   it("prints the finding and passes, with --strict too", async () => {

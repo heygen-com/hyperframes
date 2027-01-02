@@ -19,8 +19,10 @@ vi.mock(import("../capture/captureCompositionFrame.js"), async (original) => ({
 }));
 
 vi.mock(import("../utils/checkBrowser.js"), () => ({
-  runBrowserCheck: (_project, options, motion, runGrid) =>
-    runGrid({ ...checkAuditDriver(), findAmbiguousSelectors }, options, motion),
+  runBrowserCheck: async (_project, options, motion, runGrid) => ({
+    ...(await runGrid({ ...checkAuditDriver(), findAmbiguousSelectors }, options, motion)),
+    loadedCompositions: [],
+  }),
 }));
 
 let dir: string;
@@ -188,28 +190,31 @@ it("checks the motion of a scene mounted only by a nested page", async () => {
   expect(findAmbiguousSelectors).toHaveBeenCalledWith(["#tallbox"]);
 });
 
-it("does not suggest deleting a scene used by the other page", async () => {
-  mkdirSync(join(dir, "compositions"));
-  for (const [page, scene] of [
-    ["index", "wide"],
-    ["portrait", "tall"],
-  ] as const) {
-    writeFileSync(
-      join(dir, page + ".html"),
-      `<div data-composition-id="main"><div data-composition-id="${scene}" data-composition-src="compositions/${scene}.html"></div></div>`,
+it.each(["index", "index.9x16"])(
+  "excludes scenes used only by another page when checking %s.html",
+  async (pageName) => {
+    mkdirSync(join(dir, "compositions"));
+    for (const [page, scene] of [
+      ["index", "wide"],
+      ["index.9x16", "tall"],
+    ] as const) {
+      writeFileSync(
+        join(dir, page + ".html"),
+        `<div data-composition-id="main"><div data-composition-id="${scene}" data-composition-src="compositions/${scene}.html"></div></div>`,
+      );
+      writeFileSync(
+        join(dir, "compositions", scene + ".html"),
+        `<div data-composition-id="${scene}">Scene</div>`,
+      );
+    }
+    const project = resolveCheckProject(join(dir, pageName + ".html"));
+    const report = await runCheckPipeline(project, DEFAULT_CHECK_OPTIONS);
+    expect(report.lint.filesScanned).toBe(2);
+    expect(report.lint.findings.map((finding) => finding.code)).not.toContain(
+      "composition_unmounted",
     );
-    writeFileSync(
-      join(dir, "compositions", scene + ".html"),
-      `<div data-composition-id="${scene}">Scene</div>`,
-    );
-  }
-  const project = resolveCheckProject(join(dir, "portrait.html"));
-  const report = await runCheckPipeline(project, DEFAULT_CHECK_OPTIONS);
-  expect(report.lint.filesScanned).toBe(2);
-  const warning = report.lint.findings.find((finding) => finding.code === "composition_unmounted");
-  expect(warning?.message).toContain("portrait.html");
-  expect(warning?.fixHint ?? "").not.toMatch(/delete/i);
-});
+  },
+);
 
 it.each(["template", "document"])(
   "names a selected unmounted %s without suggesting deletion",
