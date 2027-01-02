@@ -1,8 +1,19 @@
+import { escapeCssIdentifier } from "@hyperframes/core/compiler/selector-id-tokens";
 import { createRuntimeStartTimeResolver } from "@hyperframes/core/runtime/start-resolver";
-import { soleTimelineId } from "@hyperframes/parsers/gsap-parser-acorn";
-import { clipQueryRoot } from "@hyperframes/parsers/gsap-writer-acorn";
+import { findTimelineScript, soleTimelineId } from "@hyperframes/parsers/gsap-parser-acorn";
+import {
+  clipQueryRoot,
+  shiftClipTweensSafely,
+  type LeftBehindTween,
+} from "@hyperframes/parsers/gsap-writer-acorn";
 import { findPageCompositionRoot } from "@hyperframes/parsers/sub-composition-validity";
-import { escapeCssAttrValue } from "./sourceMutation.js";
+import {
+  escapeCssAttrValue,
+  findTargetElement,
+  parseSourceDocument,
+  serializeSourceDocument,
+  type SourceMutationTarget,
+} from "./sourceMutation.js";
 
 const COMPOSITION = "[data-composition-id]";
 const sceneOf = (el: Element) => el.parentElement?.closest(COMPOSITION) ?? null;
@@ -21,6 +32,11 @@ const matchesIn = (roots: readonly ParentNode[], selector: string): Element[] =>
 const byHfId = (hfId: string) => `[data-hf-id="${escapeCssAttrValue(hfId)}"]`;
 
 const rootsOf = (document: Document) => [document, ...document.querySelectorAll("template")];
+
+export const escapeScriptEndTags = (code: string) => code.replace(/<\/(script)/gi, "<\\/$1");
+
+export const inlineScripts = (document: Document): Element[] =>
+  rootsOf(document).flatMap((root) => Array.from(root.querySelectorAll("script:not([src])")));
 
 const REGISTERS = /__timelines(?:\.(\w+)|\[\s*["'`]([^"'`]+)["'`]\s*\])\s*=(?!=)/g;
 function registeredIds(script: Element): Set<string> {
@@ -126,4 +142,87 @@ export function clipRetimesByScript(document: Document) {
     const targetSelector = nameFor(script, name, clip);
     return targetSelector ? inTimeOf(countsFrom, { ...retime, targetSelector }, clip) : null;
   };
+}
+
+function describeElement(el: Element): string {
+  if (el.id) return `#${el.id}`;
+  const hfId = el.getAttribute("data-hf-id");
+  if (hfId) return `hf:${hfId}`;
+  return `<${el.tagName.toLowerCase()}>`;
+}
+
+function sharedOthersText(root: ParentNode, selector: string, clip: Element): string | null {
+  const others = matchesIn([root], selector).filter((el) => el !== clip && !clip.contains(el));
+  if (others.length === 0) return null;
+  const labels = others.slice(0, 2).map(describeElement);
+  const rest = others.length - labels.length;
+  return rest > 0 ? `${labels.join(", ")} and ${rest} more` : labels.join(", ");
+}
+
+function formatTime(seconds: number | undefined): string {
+  if (seconds === undefined) return "";
+  return ` at ${Math.round(seconds * 1000) / 1000}s`;
+}
+
+function formatLeftBehindWarning(item: LeftBehindTween, root: ParentNode, clip: Element): string {
+  const name = `\`${item.targetSelector}\`${formatTime(item.resolvedStart)}`;
+  if (item.reason === "shared") {
+    const others = sharedOthersText(root, item.targetSelector, clip);
+    return others
+      ? `${name} is shared with ${others} and was not moved`
+      : `${name} targets other elements and was not moved`;
+  }
+  if (item.reason === "relative") {
+    const pos = item.implicitPosition ? "implicitly" : JSON.stringify(item.position);
+    return `${name} is positioned ${pos} and was not moved`;
+  }
+  if (item.reason === "timeline") {
+    return `${name} was not moved because this timeline has relative timing that could not be pinned`;
+  }
+  return `${name} has a dynamic time and was not moved`;
+}
+
+function shiftScriptTweens(
+  script: Element,
+  retime: ClipRetime,
+  delta: number,
+  clip: Element,
+  warnings: Set<string>,
+): boolean {
+  const code = script.textContent ?? "";
+  const root = scriptQueryRoot(script);
+  const { script: after, leftBehind } = shiftClipTweensSafely(
+    code,
+    retime.targetSelector,
+    delta,
+    root,
+  );
+  for (const item of leftBehind) warnings.add(formatLeftBehindWarning(item, root, clip));
+  if (after === code) return false;
+  script.textContent = escapeScriptEndTags(after);
+  return true;
+}
+
+export function shiftClipTweensInHtml(
+  source: string,
+  target: SourceMutationTarget,
+  delta: number,
+): { html: string; warnings: string[] } {
+  const page = parseSourceDocument(source);
+  const clip = findTargetElement(page.document, target);
+  if (!clip || delta === 0) return { html: source, warnings: [] };
+  const hfId = clip.getAttribute("data-hf-id") ?? undefined;
+  if (!clip.id && !hfId) return { html: source, warnings: [] };
+  const clipRetime = {
+    targetSelector: clip.id ? `#${escapeCssIdentifier(clip.id)}` : byHfId(hfId ?? ""),
+    hfId,
+  };
+  const seenBy = clipRetimesByScript(page.document);
+  const warnings = new Set<string>();
+  let changed = false;
+  for (const script of inlineScripts(page.document)) {
+    const retime = findTimelineScript([script]) && seenBy(clipRetime, script);
+    if (retime && shiftScriptTweens(script, retime, delta, clip, warnings)) changed = true;
+  }
+  return { html: changed ? serializeSourceDocument(page) : source, warnings: [...warnings] };
 }

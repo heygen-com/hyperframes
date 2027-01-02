@@ -58,6 +58,7 @@ import {
   removeAnimationFromScript as removeAnimAcorn,
   updateAnimationInScript as updateAnimAcorn,
   shiftPositionsInScript as shiftAcorn,
+  shiftClipTweensSafely,
   scalePositionsInScript as scaleAcorn,
   retimeClipTweensInScript,
   type ClipTweenRetime,
@@ -2494,4 +2495,104 @@ tl.to(".card", { x: 1, duration: 1 }, 1);`;
       ]);
     });
   }
+});
+
+describe("shiftClipTweensSafely", () => {
+  const { document } = parseHTML(`
+    <div data-composition-id="main">
+      <h1 id="title" class="big" data-start="1" data-duration="3">Hi</h1>
+      <p id="a" data-start="1" data-duration="2">A</p>
+      <p id="b" data-start="1" data-duration="2">B</p>
+      <p id="c" data-start="2" data-duration="2">C</p>
+      <p id="d" data-start="3" data-duration="2">D</p>
+      <p id="e" data-start="3" data-duration="2">E</p>
+    </div>
+  `);
+
+  it("pins other clips' relative and implicit tweens across <, >, +=, -=, <0.2, and implicit positions", () => {
+    const script = `const tl = gsap.timeline({ paused: true });
+tl.from("#title", { opacity: 0, duration: 0.5 }, 1);
+tl.from("#a", { opacity: 0, duration: 0.5 }, "<");
+tl.from("#b", { opacity: 0, duration: 0.5 }, ">");
+tl.from("#c", { opacity: 0, duration: 0.5 }, "+=0.5");
+tl.from("#d", { opacity: 0, duration: 0.5 });
+tl.from("#e", { opacity: 0, duration: 0.5 }, "<0.2");
+window.__timelines = { main: tl };`;
+
+    const before = parseGsapScriptAcorn(script).animations.map((a) => [
+      a.targetSelector,
+      a.resolvedStart,
+    ]);
+    const res = shiftClipTweensSafely(script, "#title", 2, document);
+    expect(res.leftBehind).toEqual([]);
+    const after = parseGsapScriptAcorn(res.script).animations.map((a) => [
+      a.targetSelector,
+      a.resolvedStart,
+    ]);
+    expect(before).toEqual([
+      ["#title", 1],
+      ["#a", 1],
+      ["#b", 1.5],
+      ["#c", 2.5],
+      ["#d", 3],
+      ["#e", 3.2],
+    ]);
+    expect(after).toEqual([
+      ["#title", 3],
+      ["#a", 1],
+      ["#b", 1.5],
+      ["#c", 2.5],
+      ["#d", 3],
+      ["#e", 3.2],
+    ]);
+  });
+
+  it("lets a second relative tween on the same moved clip follow its first tween with no warning", () => {
+    const script = `const tl = gsap.timeline({ paused: true });
+tl.from("#title", { opacity: 0, duration: 0.5 }, 1)
+  .to("#title", { y: 20, duration: 0.5 }, "+=0.2")
+  .from("#a", { opacity: 0, duration: 0.5 }, "-=0.1");
+window.__timelines = { main: tl };`;
+
+    const res = shiftClipTweensSafely(script, "#title", 2, document);
+    expect(res.leftBehind).toEqual([]);
+    expect(
+      parseGsapScriptAcorn(res.script).animations.map((a) => [a.targetSelector, a.resolvedStart]),
+    ).toEqual([
+      ["#title", 3],
+      ["#title", 3.7],
+      ["#a", 2.1],
+    ]);
+  });
+
+  it.each([
+    [
+      "unpinned addLabel",
+      `const tl = gsap.timeline({ paused: true });
+tl.from("#title", { opacity: 0, duration: 0.5 }, 1);
+tl.addLabel("afterTitle");
+tl.from("#a", { opacity: 0, duration: 0.5 }, "afterTitle");`,
+    ],
+    [
+      "repeating timeline",
+      `const tl = gsap.timeline({ paused: true, repeat: 2 });
+tl.from("#title", { opacity: 0, duration: 0.5 }, 1);
+tl.from("#a", { opacity: 0, duration: 0.5 }, 2);`,
+    ],
+    [
+      "stagger before relative other clip",
+      `const tl = gsap.timeline({ paused: true });
+tl.from("#title", { opacity: 0, duration: 0.5, stagger: 0.1 }, 1)
+  .from("#a", { opacity: 0, duration: 0.5 }, "-=0.3");`,
+    ],
+  ])("leaves the script unchanged and reports timeline warning on %s", (_, script) => {
+    const res = shiftClipTweensSafely(script, "#title", 2, document);
+    expect(res.script).toBe(script);
+    expect(res.leftBehind).toHaveLength(1);
+    expect(res.leftBehind[0]).toMatchObject({
+      targetSelector: "#title",
+      resolvedStart: 1,
+      reason: "timeline",
+    });
+  });
 });

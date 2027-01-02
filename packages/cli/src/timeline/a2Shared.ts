@@ -3,6 +3,7 @@ import {
   duplicateElementInHtml,
   patchElementInHtml,
   removeElementFromHtml,
+  shiftClipTweensInHtml,
   splitElementInHtml,
   trimElementInHtml,
 } from "@hyperframes/studio-server";
@@ -26,7 +27,7 @@ import { FIELDS_READ_BY_VERB, type MutationVerb } from "./verbFields.js";
 export { FIELDS_READ_BY_VERB, type MutationVerb };
 
 export type MutationDecision =
-  | { ok: true; after: string; nextStart: number; nextDuration: number }
+  | { ok: true; after: string; nextStart: number; nextDuration: number; warnings?: string[] }
   | { ok: false; reason: string; fix: string };
 
 export interface MutationContext {
@@ -202,11 +203,17 @@ function moveMutation(context: MutationContext, args: Record<string, unknown>): 
   if (!patched.matched) {
     return { ok: false, reason: `${context.ref} was not found`, fix: "choose an existing clip" };
   }
+  const shifted = shiftClipTweensInHtml(
+    patched.html,
+    context.resolved.target,
+    time.seconds - context.row.start,
+  );
   return {
     ok: true,
-    after: patched.html,
+    after: shifted.html,
     nextStart: time.seconds,
     nextDuration: context.row.duration,
+    ...(shifted.warnings.length > 0 && { warnings: shifted.warnings }),
   };
 }
 

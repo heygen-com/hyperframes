@@ -180,6 +180,87 @@ describe.concurrent("timeline project inspection", () => {
 });
 
 describe.concurrent("timeline edit command", () => {
+  it("moves a clip's animations with it, and leaves the other clips' where they are", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-timeline-move-"));
+    const film = (start: number, enter: number, leave: number) =>
+      `<div data-hf-id="hf-main" data-composition-id="main" data-duration="12"><h1 data-hf-id="hf-t" id="title" class="big" data-start="${start}" data-duration="3" data-track-index="0">Hi</h1><p data-hf-id="hf-n" id="note" data-start="1" data-duration="3" data-track-index="1">Note</p></div><script>
+const tl = gsap.timeline({ paused: true });
+tl.from("#title", { opacity: 0, duration: 0.5 }, ${enter});
+tl.to(".big", { opacity: 0, duration: 0.5 }, ${leave});
+tl.from("#note", { opacity: 0, duration: 0.5 }, 1);
+window.__timelines = { main: tl };
+</script>`;
+    try {
+      writeFileSync(join(dir, "index.html"), film(1, 1, 3.5));
+      const result = await run(dir, "move", "#title", "+2");
+      expect(result.status, result.stderr).toBe(0);
+      expect(JSON.parse(result.stdout).warnings).toEqual([]);
+      expect(readFileSync(join(dir, "index.html"), "utf8")).toBe(film(3, 3, 5.5));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("pins another clip's relative-positioned tweens so moving a clip does not drag them along", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-timeline-move-rel-"));
+    const before = `<div data-hf-id="hf-main" data-composition-id="main" data-duration="12"><h1 data-hf-id="hf-t" id="title" data-start="1" data-duration="3" data-track-index="0">Hi</h1><p data-hf-id="hf-n" id="note" data-start="1" data-duration="3" data-track-index="1">Note</p><p data-hf-id="hf-o" id="other" data-start="2" data-duration="3" data-track-index="2">Other</p></div><script>
+const tl = gsap.timeline({ paused: true });
+tl.from("#title", { opacity: 0, duration: 0.5 }, 1)
+  .from("#note", { opacity: 0, duration: 0.5 }, "-=0.3")
+  .from("#other", { opacity: 0, duration: 0.5 }, "+=0.2");
+window.__timelines = { main: tl };
+</script>`;
+    const expected = `<div data-hf-id="hf-main" data-composition-id="main" data-duration="12"><h1 data-hf-id="hf-t" id="title" data-start="3" data-duration="3" data-track-index="0">Hi</h1><p data-hf-id="hf-n" id="note" data-start="1" data-duration="3" data-track-index="1">Note</p><p data-hf-id="hf-o" id="other" data-start="2" data-duration="3" data-track-index="2">Other</p></div><script>
+const tl = gsap.timeline({ paused: true });
+tl.from("#title", { opacity: 0, duration: 0.5 }, 3)
+  .from("#note", { opacity: 0, duration: 0.5 }, 1.2)
+  .from("#other", { opacity: 0, duration: 0.5 }, 1.9);
+window.__timelines = { main: tl };
+</script>`;
+    try {
+      writeFileSync(join(dir, "index.html"), before);
+      const result = await run(dir, "move", "#title", "+2");
+      expect(result.status, result.stderr).toBe(0);
+      expect(JSON.parse(result.stdout).warnings).toEqual([]);
+      expect(readFileSync(join(dir, "index.html"), "utf8")).toBe(expected);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("warns in move and apply when animations on the moved clip cannot be shifted", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-timeline-move-warn-"));
+    const film = `<div data-hf-id="hf-main" data-composition-id="main" data-duration="12"><h1 data-hf-id="hf-t" id="title" class="big" data-start="1" data-duration="3" data-track-index="0">Hi</h1><p data-hf-id="hf-n" id="note" class="big" data-start="1" data-duration="3" data-track-index="1">Note</p></div><script>
+const tl = gsap.timeline({ paused: true });
+tl.from("#note", { opacity: 0, duration: 0.5 }, 1);
+tl.from("#title", { opacity: 0, duration: 0.5 }, "<");
+tl.to(".big", { opacity: 0, duration: 0.5 }, 3.5);
+for (let i = 0; i < 2; i++) tl.to("#title", { x: i * 10 }, 1 + i);
+window.__timelines = { main: tl };
+</script>`;
+    const expectedWarnings = [
+      '`#title` at 1s is positioned "<" and was not moved',
+      "`.big` at 3.5s is shared with #note and was not moved",
+      "`#title` at 1s has a dynamic time and was not moved",
+      "`#title` at 2s has a dynamic time and was not moved",
+    ];
+    try {
+      writeFileSync(join(dir, "index.html"), film);
+      const moveResult = await run(dir, "move", "#title", "+2");
+      expect(moveResult.status, moveResult.stderr).toBe(0);
+      expect(JSON.parse(moveResult.stdout).warnings).toEqual(expectedWarnings);
+
+      writeFileSync(join(dir, "index.html"), film);
+      const planFile = join(dir, "plan.json");
+      writeFileSync(planFile, JSON.stringify([{ verb: "move", ref: "#title", time: "+2" }]));
+      const applyResult = await run(dir, "apply", planFile);
+      expect(applyResult.status, applyResult.stderr).toBe(0);
+      expect(JSON.parse(applyResult.stdout).warnings).toEqual(expectedWarnings);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it.each([
     ["move", ["#clip", "+1"], 'data-start="2"'],
     ["trim", ["#clip", "--duration", "1"], 'data-duration="1"'],

@@ -81,7 +81,7 @@ export async function runIds(args: Record<string, unknown>): Promise<void> {
 }
 type SettledClip = { verb: MutationVerb; ref: string };
 type ApplyEditResult =
-  | { ok: true; file: string; after: string; settled?: SettledClip }
+  | { ok: true; file: string; after: string; settled?: SettledClip; warnings?: string[] }
   | { ok: false; reason: string; fix: string };
 
 const PLAN_VERBS = new Set<MutationVerb>(["move", "trim", "split", "delete", "set", "duplicate"]);
@@ -198,7 +198,13 @@ function applyPlanEdit(
   );
   if (conflict) return { ok: false, reason: conflict.reason, fix: conflict.fix };
   const settled = movesClip && planEdit.overwrite !== true ? { verb, ref: row.ref } : undefined;
-  return { ok: true, file: row.file, after: decision.after, ...(settled && { settled }) };
+  return {
+    ok: true,
+    file: row.file,
+    after: decision.after,
+    settled,
+    warnings: decision.warnings,
+  };
 }
 
 function overlapAtEnd(
@@ -248,17 +254,19 @@ async function applyPlanEdits(
   timeline: ProjectTimeline,
   project: ReturnType<typeof resolveProject>,
   sourceByFile: Map<string, string>,
-): Promise<{ ok: true } | { ok: false; reason: string; fix: string }> {
+): Promise<{ ok: true; warnings: string[] } | { ok: false; reason: string; fix: string }> {
   const settled: SettledClip[] = [];
+  const warnings: string[] = [];
   for (const edit of edits) {
     const result = applyPlanEdit(edit, timeline, project, sourceByFile);
     if (!result.ok) return result;
     if (result.settled) settled.push(result.settled);
+    if (result.warnings) warnings.push(...result.warnings);
     sourceByFile.set(result.file, result.after);
     timeline = await describeProject(project.indexPath, undefined, sourceByFile);
   }
   const conflict = overlapAtEnd(settled, timeline);
-  return conflict ? { ok: false, ...conflict } : { ok: true };
+  return conflict ? { ok: false, ...conflict } : { ok: true, warnings };
 }
 
 export async function runApply(args: Record<string, unknown>): Promise<void> {
@@ -305,17 +313,23 @@ export async function runApply(args: Record<string, unknown>): Promise<void> {
       .map((input) => diff(input.before, input.after))
       .filter(Boolean)
       .join("\n"),
-    warnings: [],
+    warnings: editsResult.warnings,
   };
   if (!plan) {
     const receipts = inputs.length > 0 ? await applyAsCommand(project.dir, "apply", inputs) : [];
     result.receipt = receipts.map((receipt) => publicReceipt(receipt));
   }
   if (json) console.log(JSON.stringify(withMeta(result), null, 2));
-  else
+  else {
     console.log(
       `${plan ? "planned" : "applied"} ${inputs.length} file${inputs.length === 1 ? "" : "s"}`,
     );
+    printApplyWarnings(result.warnings);
+  }
+}
+
+function printApplyWarnings(warnings: readonly string[]): void {
+  for (const warning of warnings) console.log(`warning: ${terminalText(warning)}`);
 }
 
 function applyAsCommand(
