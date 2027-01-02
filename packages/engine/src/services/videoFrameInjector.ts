@@ -258,7 +258,7 @@ export function createVideoFrameInjector(
           page,
           updates.map((u) => ({ videoId: u.videoId, dataUri: u.dataUri })),
           restyleIds,
-          { activeVideoIds, reseekGpuTime: time },
+          { activeVideoIds, reseekGpuTime: time, finalizeSeek: true },
         ),
       );
       for (const update of updates) {
@@ -267,10 +267,13 @@ export function createVideoFrameInjector(
         }
       }
     } else {
-      await syncVideoFrameVisibility(page, activeVideoIds);
+      await syncVideoFrameVisibility(page, activeVideoIds, { finalizeSeek: true });
     }
   };
-  return Object.assign(inject, { fresh: () => createVideoFrameInjector(frameLookup, config) });
+  return Object.assign(inject, {
+    fresh: () => createVideoFrameInjector(frameLookup, config),
+    finalizesSeek: true as const,
+  });
 }
 
 // ── HDR compositing utilities ─────────────────────────────────────────────────

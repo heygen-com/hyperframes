@@ -14,6 +14,7 @@ export type ReadFileLike = (path: string) => Promise<string>;
 const KB_PER_MB = 1024;
 
 const defaultReadFile: ReadFileLike = (path) => readFile(path, "utf8");
+const inFlightWindowsLookups = new Map<number, Promise<ProcessRssSample[]>>();
 
 function defaultExec(): ExecFileLike {
   // promisify lazily so vitest module mocks of child_process still take effect
@@ -25,6 +26,25 @@ function defaultExec(): ExecFileLike {
     const { stdout } = await execFileP(binary, [...args], { windowsHide: true, timeout: 5_000 });
     return { stdout: String(stdout) };
   };
+}
+
+function readWindowsPidRss(pid: number, exec: ExecFileLike): Promise<ProcessRssSample[]> {
+  const running = inFlightWindowsLookups.get(pid);
+  if (running) return running;
+  const pending = (async () => {
+    try {
+      const { stdout } = await exec("tasklist", ["/FO", "CSV", "/NH", "/FI", `PID eq ${pid}`]);
+      return parseTasklistCsv(pid, stdout);
+    } catch {
+      return [];
+    }
+  })().finally(() => {
+    if (inFlightWindowsLookups.get(pid) === pending) {
+      inFlightWindowsLookups.delete(pid);
+    }
+  });
+  inFlightWindowsLookups.set(pid, pending);
+  return pending;
 }
 
 /** `ps -o pid=,rss=` output: one "<pid> <rss-kb>" pair per line. */
@@ -66,12 +86,13 @@ export function parseProcStatusRss(pid: number, status: string): ProcessRssSampl
  * Resident set size per pid, in MiB. Zero dependencies: `/proc/<pid>/status`
  * on Linux (the render images are `node:*-slim` and ship no `ps`; same
  * precedent as the CLI's orphanCleanup / processTree), `ps` on other POSIX
- * (one call for all pids), `tasklist` on Windows (one call per pid). Never
+ * (one call for all pids), `tasklist` on Windows (one filtered call per pid
+ * in parallel, sharing a pid's lookup only while it is still running). Never
  * rejects; a pid that exited between discovery and sampling is simply absent.
  */
 export async function sampleProcessRss(
   pids: readonly number[],
-  exec: ExecFileLike = defaultExec(),
+  exec?: ExecFileLike,
   platform: NodeJS.Platform = process.platform,
   readStatus: ReadFileLike = defaultReadFile,
 ): Promise<ProcessRssSample[]> {
@@ -92,16 +113,12 @@ export async function sampleProcessRss(
   }
   try {
     if (platform === "win32") {
-      const results: ProcessRssSample[] = [];
-      for (const pid of unique) {
-        try {
-          const { stdout } = await exec("tasklist", ["/FO", "CSV", "/NH", "/FI", `PID eq ${pid}`]);
-          results.push(...parseTasklistCsv(pid, stdout));
-        } catch {}
-      }
-      return results;
+      const execFn = exec ?? defaultExec();
+      const perPid = await Promise.all(unique.map((pid) => readWindowsPidRss(pid, execFn)));
+      return perPid.flat();
     }
-    const { stdout } = await exec("ps", ["-o", "pid=,rss=", "-p", unique.join(",")]);
+    const execFn = exec ?? defaultExec();
+    const { stdout } = await execFn("ps", ["-o", "pid=,rss=", "-p", unique.join(",")]);
     return parsePsRss(stdout);
   } catch {
     return [];

@@ -21,6 +21,7 @@ import {
 } from "puppeteer-core";
 import { createHash } from "crypto";
 import { existsSync, mkdirSync, writeFileSync } from "fs";
+import { writeFile } from "node:fs/promises";
 import { availableParallelism } from "os";
 import { join } from "path";
 import { beginFrameRunsOn } from "./beginFramePlatform.js";
@@ -107,6 +108,7 @@ import {
 import {
   beginFrameCapture,
   beginFrameRetryDelayMs,
+  cdpSessionCache,
   forgetBeginFrameCapture,
   ensureRenderFrameSiblings,
   getCdpSession,
@@ -118,6 +120,7 @@ import {
   capturesAlpha,
   shouldDefaultCaptureBeyondViewport,
 } from "./screenshotService.js";
+import { cleanupVideoFrameTransport } from "./videoFrameTransport.js";
 import {
   classifyGpuRenderer,
   detectGpuBackend,
@@ -192,6 +195,8 @@ export type BeforeCaptureHook = ((
 ) => Promise<void>) & {
   /** A hook with state of its own, for a second page; absent when the hook cannot be copied. */
   fresh?: () => BeforeCaptureHook | null;
+  /** True when the hook already awaits seek completion and color-grading LUT readiness in-page. */
+  finalizesSeek?: boolean;
 };
 
 /** The per-frame wait a capture is in, worded for the stall error a user reads. */
@@ -200,6 +205,7 @@ type CaptureStep =
   | "seeking the timeline"
   | "decoding CSS background images"
   | "injecting video frames"
+  | "injecting video frames, or waiting for seek handlers or color-grading LUTs"
   | "waiting for page seek handlers and LUTs"
   | "compositing the page"
   | "capturing the frame"
@@ -686,6 +692,8 @@ export async function decodeDynamicCssBackgroundImages(page: Page): Promise<stri
 // Complex compositions produce 100+ messages; 50 was too small to capture relevant errors.
 const BROWSER_CONSOLE_BUFFER_SIZE = 200;
 const CAPTURE_SESSION_CLOSE_TIMEOUT_MS = 5_000;
+const WINDOWS_BROWSER_CLOSE_TIMEOUT_MS = 1_500;
+const CDP_DETACH_TIMEOUT_MS = 500;
 
 const THROW_SITE_LOOKUP_MAX = 10;
 const QUERY_OR_FRAGMENT = /[?#].*$/s;
@@ -1086,7 +1094,10 @@ export function resolveCaptureSessionOptions(
   };
 }
 
-async function waitForCloseWithTimeout(promise: Promise<unknown>): Promise<boolean> {
+async function waitForCloseWithTimeout(
+  promise: Promise<unknown>,
+  timeoutMs: number = CAPTURE_SESSION_CLOSE_TIMEOUT_MS,
+): Promise<boolean> {
   let timedOut = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   await Promise.race([
@@ -1098,7 +1109,7 @@ async function waitForCloseWithTimeout(promise: Promise<unknown>): Promise<boole
       timer = setTimeout(() => {
         timedOut = true;
         resolve();
-      }, CAPTURE_SESSION_CLOSE_TIMEOUT_MS);
+      }, timeoutMs);
     }),
   ]);
   if (timer) clearTimeout(timer);
@@ -4468,10 +4479,13 @@ async function prepareFrameForCapture(
   // replacements for <video> elements.
   const beforeCaptureStart = Date.now();
   if (session.onBeforeCapture) {
-    session.captureStep = "injecting video frames";
+    session.captureStep = session.onBeforeCapture.finalizesSeek
+      ? "injecting video frames, or waiting for seek handlers or color-grading LUTs"
+      : "injecting video frames";
     await session.onBeforeCapture(page, quantizedTime, heldVideoTime);
   }
-  if (!completedInSeek) {
+  const seekAlreadyFinalized = completedInSeek || session.onBeforeCapture?.finalizesSeek === true;
+  if (!seekAlreadyFinalized) {
     session.captureStep = "waiting for page seek handlers and LUTs";
     await waitForPendingSeekCompletion(page);
   }
@@ -6485,7 +6499,7 @@ export async function captureFrame(
     frameIndex,
     time,
   );
-  const framePath = writeCapturedFrame(session, fileIndex, buffer);
+  const framePath = await writeCapturedFrameAsync(session, fileIndex, buffer);
   return { frameIndex, time: quantizedTime, path: framePath, captureTimeMs };
 }
 
@@ -6515,6 +6529,21 @@ export function writeCapturedFrame(
   const ext = frameFileExtension(session.options.format);
   const framePath = join(session.outputDir, `frame_${String(fileIndex).padStart(6, "0")}.${ext}`);
   writeFileSync(framePath, buffer);
+  return framePath;
+}
+
+/**
+ * Non-blocking counterpart to {@link writeCapturedFrame}: writes the frame buffer via libuv
+ * async I/O so the Node event loop stays free for concurrent workers' CDP traffic.
+ */
+export async function writeCapturedFrameAsync(
+  session: CaptureSession,
+  fileIndex: number,
+  buffer: Buffer,
+): Promise<string> {
+  const ext = frameFileExtension(session.options.format);
+  const framePath = join(session.outputDir, `frame_${String(fileIndex).padStart(6, "0")}.${ext}`);
+  await writeFile(framePath, buffer);
   return framePath;
 }
 
@@ -6968,6 +6997,12 @@ export async function closeCaptureSession(session: CaptureSession): Promise<void
     cleanupDrawElementWorkerEncode(session.page);
   }
   if (!session.pageReleased && session.page) {
+    const cachedCdp = cdpSessionCache.get(session.page);
+    if (cachedCdp) {
+      cdpSessionCache.delete(session.page);
+      await waitForCloseWithTimeout(cachedCdp.detach(), CDP_DETACH_TIMEOUT_MS);
+    }
+    await waitForCloseWithTimeout(cleanupVideoFrameTransport(session.page), CDP_DETACH_TIMEOUT_MS);
     const pageClosed = await waitForCloseWithTimeout(session.page.close());
     if (!pageClosed) {
       console.warn("[FrameCapture] Timed out closing page; forcing browser process shutdown");
@@ -6978,8 +7013,13 @@ export async function closeCaptureSession(session: CaptureSession): Promise<void
     session.pageReleased = true;
   }
   if (!session.browserReleased && session.browser) {
+    const browserCloseTimeoutMs =
+      process.platform === "win32"
+        ? WINDOWS_BROWSER_CLOSE_TIMEOUT_MS
+        : CAPTURE_SESSION_CLOSE_TIMEOUT_MS;
     const browserClosed = await waitForCloseWithTimeout(
       session.browserLease?.release() ?? releaseBrowser(session.browser, session.config),
+      browserCloseTimeoutMs,
     );
     if (!browserClosed) {
       console.warn("[FrameCapture] Timed out closing browser; forcing browser process shutdown");

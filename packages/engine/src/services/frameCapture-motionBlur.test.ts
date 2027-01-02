@@ -636,6 +636,85 @@ describe("a stall on a motion-blurred frame names the step in progress", () => {
   });
 });
 
+describe("the per-frame seek wait", () => {
+  const root = globalThis as Record<string, unknown>;
+  let events: string[];
+  let session: CaptureSession;
+
+  const watchSeekWait = () => {
+    (root.window as Record<string, unknown>).__hfWaitForSeekCompletion = async () => {
+      events.push(`wait:${session.captureStep}`);
+    };
+  };
+  const decoder = async () => {
+    events.push("decode");
+    return [];
+  };
+
+  beforeEach(() => {
+    events = [];
+  });
+  afterEach(() => {
+    delete root.__hfDecodeDynamicCssBackgroundImages;
+    delete (root.window as Record<string, unknown>).__hfDecodeDynamicCssBackgroundImages;
+  });
+
+  it("runs after a hook that does not finalize the seek itself", async () => {
+    (root.window as Record<string, unknown>).__hfDecodeDynamicCssBackgroundImages = decoder;
+    session = makeSession({
+      motionBlur: undefined,
+      onBeforeCapture: async () => {
+        events.push("hook");
+      },
+    });
+    watchSeekWait();
+
+    await captureFrameToBuffer(session, 10, 10 / 30);
+
+    expect(events).toEqual(["decode", "hook", "wait:waiting for page seek handlers and LUTs"]);
+  });
+
+  it("is left to a hook that finalizes the seek, under a label that says so", async () => {
+    (root.window as Record<string, unknown>).__hfDecodeDynamicCssBackgroundImages = decoder;
+    session = makeSession({
+      motionBlur: undefined,
+      onBeforeCapture: Object.assign(
+        async () => {
+          events.push(`hook:${session.captureStep}`);
+        },
+        { finalizesSeek: true },
+      ),
+    });
+    watchSeekWait();
+
+    await captureFrameToBuffer(session, 10, 10 / 30);
+
+    expect(events).toEqual([
+      "decode",
+      "hook:injecting video frames, or waiting for seek handlers or color-grading LUTs",
+    ]);
+  });
+
+  it("runs inside the seek when no hook follows", async () => {
+    (root.window as Record<string, unknown>).__hfDecodeDynamicCssBackgroundImages = decoder;
+    session = makeSession({ motionBlur: undefined });
+    watchSeekWait();
+
+    await captureFrameToBuffer(session, 10, 10 / 30);
+
+    expect(events).toEqual(["decode", "wait:preparing the frame"]);
+  });
+
+  it("waits until the CSS background decoder is installed and has run", async () => {
+    session = makeSession({ motionBlur: undefined });
+    watchSeekWait();
+
+    await captureFrameToBuffer(session, 10, 10 / 30);
+
+    expect(events).toEqual(["wait:waiting for page seek handlers and LUTs"]);
+  });
+});
+
 describe("the per-session blur line", () => {
   const log = () => vi.spyOn(console, "error").mockImplementation(() => {});
   const askForBlur = (report: object) => {
