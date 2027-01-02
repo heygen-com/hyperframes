@@ -1293,3 +1293,34 @@ it("refuses a template root that cannot be addressed for undo", async () => {
   expect(comp.serialize()).toBe(before);
   expect(comp.can({ type: "addElement", parent: "hf-stage", index: 0, html }).ok).toBe(false);
 });
+
+describe("setText undo and saved overrides", () => {
+  const page = (child: string) =>
+    `<div data-hf-id="root" data-composition-id="main" data-duration="5">${child}</div>`;
+
+  it.each([
+    '<section data-hf-id="card"><div class="card"><h1>Title</h1><p>Body</p></div></section>',
+    '<p data-hf-id="card">Ship <em>faster</em> today, <b>free</b>.</p>',
+    '<p data-hf-id="card">A<br data-hf-id="break">B</p>',
+    '<p data-hf-id="card">A<br><b>B</b></p>',
+  ])("restores the markup and redoes the edit: %s", async (child) => {
+    const comp = await openComposition(page(child));
+    const before = comp.serialize();
+    comp.setText("card", "New");
+    const after = comp.serialize();
+    comp.undo();
+    expect(comp.serialize()).toBe(before);
+    expect(comp.getOverrides()).not.toHaveProperty(["card.text"]);
+    comp.redo();
+    expect(comp.serialize()).toBe(after);
+  });
+
+  it("lets a plain text edit follow a later change to the base page", async () => {
+    const comp = await openComposition(page('<p data-hf-id="card">Old</p>'), { overrides: {} });
+    comp.setText("card", "New");
+    const reopened = await openComposition(page('<p data-hf-id="card" class="later">Old</p>'), {
+      overrides: comp.getOverrides(),
+    });
+    expect(reopened.serialize()).toContain('class="later">New</p>');
+  });
+});

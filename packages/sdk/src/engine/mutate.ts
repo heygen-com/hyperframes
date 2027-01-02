@@ -41,6 +41,7 @@ import {
   toCamel,
   getOwnText,
   setOwnText,
+  textUndoLosesMarkup,
   getChildNodeIndex,
   getSiblingIndex,
   gsapScriptFor,
@@ -595,12 +596,23 @@ function handleMoveElement(
   };
 }
 
+function elementSnapshot(el: Element) {
+  const parent = el.parentElement;
+  return {
+    html: el.outerHTML,
+    parentId: parent ? scopedIdForElement(parent) : null,
+    siblingIndex: getSiblingIndex(el),
+    childNodeIndex: getChildNodeIndex(el),
+  };
+}
+
 function handleSetText(parsed: ParsedDocument, ids: HfId[], value: string): MutationResult {
   const result: MutationResult = { forward: [], inverse: [] };
   for (const id of ids) {
     const el = resolveEditable(parsed.document, id);
     if (!el) continue;
     const oldText = getOwnText(el);
+    const snapshot = textUndoLosesMarkup(el, value) ? elementSnapshot(el) : null;
     if (!setOwnText(el, value)) continue;
     const path = textPath(id);
     // getOwnText always returns string ("" for empty) — use it directly so
@@ -609,7 +621,9 @@ function handleSetText(parsed: ParsedDocument, ids: HfId[], value: string): Muta
     // (the path already exists; add would fail on strict appliers).
     const p = scalarChange(path, oldText, value);
     result.forward.push(p.forward);
-    result.inverse.push(p.inverse);
+    result.inverse.push(
+      snapshot ? { op: "replace", path: elementPath(id), value: snapshot } : p.inverse,
+    );
   }
   return result;
 }
@@ -867,18 +881,14 @@ function handleRemoveElement(
     const el = resolveRemovable(parsed.document, id, externalRefs);
     if (!el) continue;
     const edit = scripts.of(el);
-    const parentEl = el.parentElement;
-    const parentId = parentEl ? scopedIdForElement(parentEl) : null;
-    const siblingIndex = getSiblingIndex(el);
-    const childNodeIndex = getChildNodeIndex(el);
-    const html = el.outerHTML;
+    const snapshot = elementSnapshot(el);
     const subtree = collectSubtreeSelectors(el);
 
     el.remove();
 
     const path = elementPath(id);
     result.forward.push(patchRemove(path));
-    result.inverse.push(patchAdd(path, { html, parentId, siblingIndex, childNodeIndex }));
+    result.inverse.push(patchAdd(path, snapshot));
 
     if (edit) recordRemovedSelectors(removedByScript, edit, subtree);
   }

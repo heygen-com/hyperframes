@@ -67,7 +67,7 @@ import {
   syncedStyleOp,
   isElementSnapshotOverride,
 } from "./engine/apply-patches.js";
-import { buildPatchEvent, pathToKey } from "./engine/patches.js";
+import { buildPatchEvent, elementPath, pathToKey } from "./engine/patches.js";
 import { createHistory } from "./history.js";
 import type { HistoryModule } from "./history.js";
 import { createPersistQueue, DEFAULT_PERSIST_PATH } from "./persist-queue.js";
@@ -931,6 +931,7 @@ class CompositionImpl implements Composition {
       const key = pathToKey(p.path);
       if (key !== null) {
         delete this.overrides[key];
+        if (p.op === "replace" && p.path === elementPath(key)) delete this.overrides[`${key}.text`];
         this.overrides[key] =
           p.op === "remove"
             ? null
