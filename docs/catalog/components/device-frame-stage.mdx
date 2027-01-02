@@ -22,7 +22,7 @@ import { InstallCommand } from "/snippets/install-command.jsx";
   compositionSrc="compositions/components/device-frame-stage.html"
   title="Device Frame Stage"
   variables={[{"id":"device","type":"enum","role":"layout","label":"Device kind","default":"phone","options":[{"value":"phone","label":"Phone"},{"value":"tablet","label":"Tablet"}]},{"id":"cutout","type":"enum","role":"layout","label":"Camera cutout","default":"none","options":[{"value":"none","label":"None"},{"value":"island","label":"Island"},{"value":"notch","label":"Notch"}]},{"id":"body","type":"enum","role":"style","label":"Body material","default":"graphite","options":[{"value":"graphite","label":"Graphite"},{"value":"silver","label":"Silver"}]}]}
-  meta={{"category":"Effects","badge":"Stable","codeLines":466}}
+  meta={{"category":"Effects","badge":"Stable","codeLines":461}}
   attribution={{"path":"registry/components/device-frame-stage","tags":["prop","device","mobile","tablet","ui-props","holdable"]}}
   hasCode
   rawUrl="https://raw.githubusercontent.com/heygen-com/hyperframes/main/registry/components/device-frame-stage/device-frame-stage.html"
@@ -339,15 +339,10 @@ import { InstallCommand } from "/snippets/install-command.jsx";
           var screen = root.querySelector(".device-screen");
           var viewport = root.querySelector(".screen-viewport");
 
-          var declared = {};
-          try {
-            JSON.parse(html.getAttribute("data-composition-variables") || "[]").forEach(
-              function (variable) {
-                declared[variable.id] = variable.default;
-              },
-            );
-          } catch (error) {}
-          var vars = Object.assign({}, declared, window.__hfVariables || {});
+          var vars =
+            window.__hyperframes && window.__hyperframes.getVariables
+              ? window.__hyperframes.getVariables()
+              : {};
 
           var device = vars.device === "tablet" ? "tablet" : "phone";
           var cutout = vars.cutout === "island" || vars.cutout === "notch" ? vars.cutout : "none";

@@ -22,7 +22,7 @@ import { InstallCommand } from "/snippets/install-command.jsx";
   compositionSrc="compositions/components/slot-machine-roll.html"
   title="Slot Machine Roll"
   variables={[{"id":"result","type":"string","role":"content","label":"Result","description":"Characters the reels land on, one reel column per character. Whitespace is stripped and every reel starts on a zero.","default":"A7K"},{"id":"direction","type":"enum","role":"motion","label":"Direction","description":"Which way the reels roll: up lifts the zero out through the top, down drops it out through the bottom.","default":"up","options":[{"value":"up","label":"Up"},{"value":"down","label":"Down"}]},{"id":"size","type":"enum","role":"layout","label":"Size","description":"Reel height and type size. The roll distance scales with it so the reel always lands exactly one row on.","default":"standard","options":[{"value":"small","label":"Small"},{"value":"standard","label":"Standard"},{"value":"large","label":"Large"}]},{"id":"tone","type":"enum","role":"style","label":"Tone","description":"Character colour: ink for light frames, paper for dark ones, accent rides --brand.","default":"ink","options":[{"value":"ink","label":"Ink"},{"value":"paper","label":"Paper"},{"value":"accent","label":"Accent"}]}]}
-  meta={{"category":"Motion Primitives","badge":"Stable","codeLines":136}}
+  meta={{"category":"Motion Primitives","badge":"Stable","codeLines":142}}
   attribution={{"path":"registry/components/slot-machine-roll","tags":["video-primitive","motion-primitive","typography"]}}
   hasCode
   rawUrl="https://raw.githubusercontent.com/heygen-com/hyperframes/main/registry/components/slot-machine-roll/slot-machine-roll.html"
@@ -139,6 +139,12 @@ import { InstallCommand } from "/snippets/install-command.jsx";
     var tone = tones[pick(tones, vars.tone, "ink")];
     var result = (typeof vars.result === "string" ? vars.result : "").replace(/\s+/g, "");
     if (result.length === 0) result = "A7K";
+    var characters = Array.from(
+      new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(result),
+      function (part) {
+        return part.segment;
+      },
+    );
 
     var roots = document.querySelectorAll(".hf-catalog-slot-machine-roll");
     for (var i = 0; i < roots.length; i += 1) {
@@ -150,11 +156,11 @@ import { InstallCommand } from "/snippets/install-command.jsx";
       root.style.setProperty("--hf-slot-base", (dir === 1 ? 0 : -row) + "px");
       root.style.setProperty("--hf-slot-color", tone);
       root.textContent = "";
-      for (var j = 0; j < result.length; j += 1) {
+      for (var j = 0; j < characters.length; j += 1) {
         var reel = document.createElement("i");
-        reel.appendChild(document.createTextNode(dir === 1 ? "0" : result.charAt(j)));
+        reel.appendChild(document.createTextNode(dir === 1 ? "0" : characters[j]));
         reel.appendChild(document.createElement("br"));
-        reel.appendChild(document.createTextNode(dir === 1 ? result.charAt(j) : "0"));
+        reel.appendChild(document.createTextNode(dir === 1 ? characters[j] : "0"));
         var slot = document.createElement("span");
         slot.appendChild(reel);
         root.appendChild(slot);

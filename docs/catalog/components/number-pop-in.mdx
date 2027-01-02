@@ -22,7 +22,7 @@ import { InstallCommand } from "/snippets/install-command.jsx";
   compositionSrc="compositions/components/number-pop-in.html"
   title="Number Pop In"
   variables={[{"id":"value","type":"string","role":"content","label":"Value","description":"The number itself. Every character becomes its own span, so the stagger still lands character by character.","default":"5.7"},{"id":"unit","type":"string","role":"content","label":"Unit","description":"Small suffix printed after the number. Pass an empty string to drop it.","default":"k"},{"id":"lift","type":"enum","role":"motion","label":"Lift","description":"Scales the offset the timeline drives, so the characters cover a shorter or longer run in the same time.","default":"standard","options":[{"value":"close","label":"Close"},{"value":"standard","label":"Standard"},{"value":"far","label":"Far"}]},{"id":"tone","type":"enum","role":"style","label":"Tone","description":"Number colour: ink for light frames, paper for dark ones, accent rides --brand.","default":"ink","options":[{"value":"ink","label":"Ink"},{"value":"paper","label":"Paper"},{"value":"accent","label":"Accent"}]}]}
-  meta={{"category":"Motion Primitives","badge":"Stable","codeLines":120}}
+  meta={{"category":"Motion Primitives","badge":"Stable","codeLines":126}}
   attribution={{"path":"registry/components/number-pop-in","tags":["video-primitive","transition-primitive","transitions-dev-port","number","pop"]}}
   hasCode
   rawUrl="https://raw.githubusercontent.com/heygen-com/hyperframes/main/registry/components/number-pop-in/number-pop-in.html"
@@ -120,6 +120,12 @@ import { InstallCommand } from "/snippets/install-command.jsx";
 
     var value = text(vars.value, "5.7");
     if (value === "") value = "5.7";
+    var characters = Array.from(
+      new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(value),
+      function (part) {
+        return part.segment;
+      },
+    );
     var unit = text(vars.unit, "k");
     var lift = Object.prototype.hasOwnProperty.call(lifts, vars.lift) ? vars.lift : "standard";
     var tone = Object.prototype.hasOwnProperty.call(tones, vars.tone) ? vars.tone : "ink";
@@ -132,9 +138,9 @@ import { InstallCommand } from "/snippets/install-command.jsx";
       root.style.setProperty("--hf-number-unit-color", tones[tone].unit);
 
       var next = [];
-      for (var c = 0; c < value.length; c += 1) {
+      for (var c = 0; c < characters.length; c += 1) {
         var span = document.createElement("span");
-        span.textContent = value.charAt(c);
+        span.textContent = characters[c];
         next.push(span);
       }
       if (unit !== "") {

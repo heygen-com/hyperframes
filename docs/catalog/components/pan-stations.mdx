@@ -22,7 +22,7 @@ import { InstallCommand } from "/snippets/install-command.jsx";
   compositionSrc="compositions/components/pan-stations.html"
   title="Pan Stations"
   variables={[{"id":"stationCount","type":"number","role":"layout","label":"Station count","description":"Number of feature stations in the row.","default":4,"min":3,"max":6,"step":1},{"id":"labels","type":"string","role":"content","label":"Station labels","description":"Comma-separated labels shown on the station cards.","default":"Capture,Edit,Render,Share"},{"id":"dwell","type":"number","role":"timing","label":"Dwell","description":"Seconds the camera holds at each station before panning.","default":0.6,"min":0.2,"max":2,"step":0.1,"unit":"s"}]}
-  meta={{"category":"Camera","badge":"Stable","codeLines":364}}
+  meta={{"category":"Camera","badge":"Stable","codeLines":368}}
   attribution={{"path":"registry/components/pan-stations","tags":["camera","pan","stations","features","exhibit","agitate","cross-shelved"]}}
   hasCode
   rawUrl="https://raw.githubusercontent.com/heygen-com/hyperframes/main/registry/components/pan-stations/pan-stations.html"
@@ -308,6 +308,7 @@ import { InstallCommand } from "/snippets/install-command.jsx";
             var dwell = Number.isFinite(rawDwell) ? rawDwell : 0.6;
             dwell = Math.max(0.2, Math.min(2, dwell));
 
+            var segmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
             var labelsSource =
               vars.labels == null ? "Capture,Edit,Render,Share" : String(vars.labels);
             var parsedLabels = labelsSource.split(",").map(function (label) {
@@ -332,7 +333,10 @@ import { InstallCommand } from "/snippets/install-command.jsx";
               screen.innerHTML =
                 '<div class="ps-tool"><span class="ps-glyph"></span></div>' +
                 '<div class="ps-stack"><span class="ps-line"></span><span class="ps-line"></span><span class="ps-line"></span></div>';
-              screen.querySelector(".ps-glyph").textContent = label.charAt(0).toUpperCase();
+              screen.querySelector(".ps-glyph").textContent = segmenter
+                .segment(label)
+                .containing(0)
+                .segment.toUpperCase();
 
               var title = document.createElement("div");
               title.className = "ps-label";

@@ -22,7 +22,7 @@ import { InstallCommand } from "/snippets/install-command.jsx";
   compositionSrc="compositions/components/inline-highlight.html"
   title="Inline Highlight"
   variables={[{"id":"tint","type":"enum","role":"style","label":"Tint","description":"Marker colour. Green, blue and violet ride --brand, --accent and --accent-2.","default":"yellow","options":[{"value":"yellow","label":"Yellow"},{"value":"green","label":"Green"},{"value":"blue","label":"Blue"},{"value":"violet","label":"Violet"}]},{"id":"thickness","type":"enum","role":"style","label":"Thickness","description":"Height of the marker band behind the text, as a share of the font size.","default":"standard","options":[{"value":"thin","label":"Thin"},{"value":"standard","label":"Standard"},{"value":"thick","label":"Thick"}]},{"id":"origin","type":"enum","role":"motion","label":"Origin","description":"Edge the marker grows out of as the scale variable runs from 0 to 1.","default":"left","options":[{"value":"left","label":"Left"},{"value":"right","label":"Right"},{"value":"center","label":"Center"}]}]}
-  meta={{"category":"Typography & Text","badge":"Stable","codeLines":92}}
+  meta={{"category":"Typography & Text","badge":"Stable","codeLines":95}}
   attribution={{"path":"registry/components/inline-highlight","tags":["motion-primitive","text","highlight","caption"]}}
   hasCode
   rawUrl="https://raw.githubusercontent.com/heygen-com/hyperframes/main/registry/components/inline-highlight/inline-highlight.html"
@@ -49,6 +49,9 @@ import { InstallCommand } from "/snippets/install-command.jsx";
     - origin (left | right | center, default left): edge the marker grows out of while
       --hf-highlight-scale runs from 0 to 1.
 
+  The marker is the text's own background, so a phrase that wraps is marked on every line,
+  one line after another.
+
   Setting --hf-highlight-color, --hf-highlight-height or --hf-highlight-origin on an
   individual highlight still wins over the variable, so one-off overrides keep working.
 -->
@@ -65,18 +68,18 @@ import { InstallCommand } from "/snippets/install-command.jsx";
     position: relative;
     display: inline;
     z-index: 0;
-  }
-  .hf-inline-highlight::after {
-    content: "";
-    position: absolute;
-    left: -0.08em;
-    right: -0.08em;
-    bottom: 0.05em;
-    height: var(--hf-highlight-height, 0.38em);
-    background: var(--hf-highlight-color, #fff06a);
-    transform: scaleX(var(--hf-highlight-scale));
-    transform-origin: var(--hf-highlight-origin, left center);
-    z-index: -1;
+    margin-inline: -0.08em;
+    padding-inline: 0.08em;
+    background-image: linear-gradient(
+      to top,
+      transparent 0.05em,
+      var(--hf-highlight-color, #fff06a) 0.05em,
+      var(--hf-highlight-color, #fff06a) calc(0.05em + var(--hf-highlight-height, 0.38em)),
+      transparent 0
+    );
+    background-position: var(--hf-highlight-origin, left center);
+    background-repeat: no-repeat;
+    background-size: calc(var(--hf-highlight-scale) * 100%) 100%;
   }
 </style>
 
