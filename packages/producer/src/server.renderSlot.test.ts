@@ -29,6 +29,7 @@ vi.mock("./services/renderOrchestrator.js", () => {
   };
 });
 
+import { defaultLogger } from "./logger.js";
 import { createRenderHandlers } from "./server.js";
 
 function createApp(rendersDir: string, maxConcurrentRenders = 1) {
@@ -119,11 +120,7 @@ describe("render handlers: unusable render concurrency", () => {
     rmSync(scratch, { recursive: true, force: true });
   });
 
-  /**
-   * The concurrency ceiling is a semaphore limit. `NaN` and `0` never admit a render, so
-   * `acquire()` queues forever and the request is never answered: this race is what fails
-   * when the setting is used unchecked, and it is the only signal before the fix.
-   */
+  // Unchecked, `NaN` and `0` never admit a render, so the request is never answered.
   const answeredWithin = (app: Hono, ms: number): Promise<string> =>
     Promise.race([
       post(app, "/render", {}).then((response) => `status ${response.status}`),
@@ -146,5 +143,22 @@ describe("render handlers: unusable render concurrency", () => {
     app.post("/render", handlers.render);
 
     expect(await answeredWithin(app, 2_000)).toBe("status 200");
+  });
+
+  it.each([
+    ["two", undefined, 'PRODUCER_MAX_CONCURRENT_RENDERS="two"'],
+    [" ", undefined, 'PRODUCER_MAX_CONCURRENT_RENDERS=" "'],
+    ["3", 0, 'maxConcurrentRenders="0"'],
+    ["two", null as never, 'PRODUCER_MAX_CONCURRENT_RENDERS="two"'],
+    ["3", "3" as never, 'maxConcurrentRenders="3"'],
+  ])("names the setting and its value as typed for %j and %j", (env, option, named) => {
+    process.env.PRODUCER_MAX_CONCURRENT_RENDERS = env;
+    const warn = vi.fn();
+    createRenderHandlers({
+      maxConcurrentRenders: option,
+      rendersDir: join(scratch, "renders-log"),
+      logger: { ...defaultLogger, warn },
+    });
+    expect(warn.mock.calls).toEqual([[`[server] ${named} is not a positive integer; using 2`]]);
   });
 });
