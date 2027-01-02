@@ -16,6 +16,7 @@ import {
   type HdrVideoFrameSource,
   type TransitionRange,
   compositeHdrFrame,
+  drawPage,
   drawPrecapturedFrame,
   layerCaptureFailure,
   seekAndInject,
@@ -118,6 +119,7 @@ export function layeredScenes(
     sceneBuf,
     sceneAlpha,
     sceneIds: new Set(sceneElements[sceneId] ?? []),
+    otherSceneIds: Object.keys(sceneElements).filter((id) => id !== sceneId),
   });
   return [
     scene(transition.fromScene, buffers.bufferA, buffers.alpha?.sceneA),
@@ -246,7 +248,9 @@ export async function drawNormalFrame(
   if (!alpha && drawPrecapturedFrame(ctx, frames.index, canvas)) return;
   const stackingInfo = await stacking();
   await timeHdrPhaseAsync(ctx.hdrPerf, "normalCompositeMs", () =>
-    compositeHdrFrame(ctx, canvas, frames.time, stackingInfo, undefined, frames.frame, alpha),
+    ctx.keepsBackground
+      ? drawPage(ctx, canvas, frames.time, alpha)
+      : compositeHdrFrame(ctx, canvas, frames.time, stackingInfo, undefined, frames.frame, alpha),
   );
 }
 
@@ -258,6 +262,7 @@ export interface CaptureSceneArgs {
   sceneBuf: Buffer;
   sceneAlpha?: AlphaPlane;
   sceneIds: Set<string>;
+  otherSceneIds: string[];
   stackingInfo: ElementStackingInfo[];
   time: number;
   hdrCompositeCtx: HdrCompositeContext;
@@ -265,17 +270,15 @@ export interface CaptureSceneArgs {
 }
 
 export async function captureSceneIntoBuffer(a: CaptureSceneArgs): Promise<void> {
-  const { session, sceneBuf, sceneAlpha, sceneIds, stackingInfo, time, hdrCompositeCtx } = a;
+  const { session, sceneBuf, sceneAlpha, sceneIds, stackingInfo, time } = a;
+  const ctx = {
+    ...a.hdrCompositeCtx,
+    domSession: session,
+    beforeCaptureHook: session.onBeforeCapture,
+  };
   try {
-    await compositeHdrFrame(
-      { ...hdrCompositeCtx, domSession: session, beforeCaptureHook: session.onBeforeCapture },
-      sceneBuf,
-      time,
-      stackingInfo,
-      sceneIds,
-      -1,
-      sceneAlpha,
-    );
+    if (ctx.keepsBackground) await drawPage(ctx, sceneBuf, time, sceneAlpha, a);
+    else await compositeHdrFrame(ctx, sceneBuf, time, stackingInfo, sceneIds, -1, sceneAlpha);
   } catch (cause) {
     // The render retry policy needs the original encoder error from a newly leased HDR window.
     if (cause instanceof EncoderInterruptedError || cause instanceof EncoderFailure) throw cause;

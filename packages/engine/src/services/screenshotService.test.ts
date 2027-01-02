@@ -1188,33 +1188,6 @@ describe("video-frame injection respects ancestor visibility", () => {
     }
   });
 
-  it("applyDomLayerMask with paintAncestors shows the boxes around a scene, not its siblings or a hidden one", async () => {
-    const { window, document } = parseHTML(
-      `<html><head></head><body>
-        <div id="root"><div id="gone" style="visibility: hidden"><section id="scene-a"></section></div>
-          <section id="scene-b"></section></div>
-      </body></html>`,
-    );
-    Object.defineProperty(window, "getComputedStyle", {
-      configurable: true,
-      value: (el: Element) => ({ visibility: (el as HTMLElement).style.visibility || "visible" }),
-    });
-    const visibility = (id: string) => document.getElementById(id)!.style.visibility || "";
-    const teardown = installDomMaskGlobals({ window, document });
-    try {
-      await applyDomLayerMask(passthroughPage(), ["scene-a"], ["root", "scene-b"], true);
-      expect(["root", "gone", "scene-b"].map(visibility)).toEqual(["visible", "hidden", "hidden"]);
-
-      await removeDomLayerMask(passthroughPage(), ["root", "scene-b"]);
-      expect(["root", "gone", "scene-b"].map(visibility)).toEqual(["", "hidden", ""]);
-
-      await applyDomLayerMask(passthroughPage(), ["scene-a"], ["root", "scene-b"]);
-      expect(visibility("root")).toBe("hidden");
-    } finally {
-      teardown();
-    }
-  });
-
   it("applyDomLayerMask carries color grading canvases with their media element", async () => {
     const { window, document } = parseHTML(
       '<html><head></head><body><div id="root"><video id="pip"></video><canvas id="__hf_color_grading_pip"></canvas></div></body></html>',

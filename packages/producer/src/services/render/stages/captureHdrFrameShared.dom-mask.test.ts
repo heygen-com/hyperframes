@@ -73,7 +73,7 @@ function makeContext(): HdrCompositeContext {
     height: 1,
     fps: 30,
     compositeTransfer: "srgb",
-    keepsBackground: true,
+    keepsBackground: false,
     nativeHdrImageIds: new Set(),
     hdrImageBuffers: new Map(),
     hdrImageTransferCache: new Map(),
@@ -110,6 +110,7 @@ describe("captureSceneIntoBuffer", () => {
     await captureSceneIntoBuffer({
       session: { page, onBeforeCapture: null } as never,
       sceneBuf: Buffer.alloc(6),
+      otherSceneIds: [],
       sceneIds: new Set(["visible-overlay", "hidden-inner", "hidden-sdr-video"]),
       stackingInfo: [
         makeEl("visible-overlay"),
@@ -127,7 +128,6 @@ describe("captureSceneIntoBuffer", () => {
       page,
       ["visible-overlay", "hidden-sdr-video"],
       ["outside-scene"],
-      true,
     );
   });
 });

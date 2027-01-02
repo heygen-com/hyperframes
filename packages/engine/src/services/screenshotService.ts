@@ -564,20 +564,17 @@ const DOM_LAYER_MASK_PREV_PRIORITY_ATTR = "data-hf-dom-layer-mask-prev-priority"
 /**
  * Mask the page so a screenshot holds one layer: `showIds`, minus the `extraHideIds` inside them.
  * It hides by `visibility`, never `opacity`: no descendant escapes an ancestor's opacity 0.
- * `paintAncestors` also shows the boxes around the shown elements, so a scene keeps its background.
  */
 export async function applyDomLayerMask(
   page: Page,
   showIds: string[],
   extraHideIds: string[],
-  paintAncestors = false,
 ): Promise<void> {
   await page.evaluate(
     // fallow-ignore-next-line complexity
     (args: {
       show: string[];
       hide: string[];
-      paintAncestors: boolean;
       renderIdAttr: string;
       renderFramePrefix: string;
       renderFrameSuffix: string;
@@ -613,7 +610,7 @@ export async function applyDomLayerMask(
       };
       restoreMaskedElements();
 
-      const rememberAndSetVisibility = (el: HTMLElement, visibility: "hidden" | "visible") => {
+      const rememberAndHideElement = (el: HTMLElement) => {
         if (el.getAttribute(args.hiddenAttr) !== "1") {
           const prevVisibility = el.style.getPropertyValue("visibility");
           const prevPriority =
@@ -632,15 +629,7 @@ export async function applyDomLayerMask(
           }
           el.setAttribute(args.hiddenAttr, "1");
         }
-        el.style.setProperty("visibility", visibility, "important");
-      };
-      const rememberAndHideElement = (el: HTMLElement) => rememberAndSetVisibility(el, "hidden");
-
-      const paintedAncestors = new Set<HTMLElement>();
-      const addPaintedAncestors = (shown: Element) => {
-        for (let el = shown.parentElement; el && el !== document.body; el = el.parentElement) {
-          if (window.getComputedStyle(el).visibility !== "hidden") paintedAncestors.add(el);
-        }
+        el.style.setProperty("visibility", "hidden", "important");
       };
 
       const hiddenTimedDescendants: HTMLElement[] = [];
@@ -657,7 +646,6 @@ export async function applyDomLayerMask(
       for (const id of args.show) {
         const el = window.__hfMediaEl?.(id) ?? document.getElementById(id);
         if (el) rememberHiddenTimedDescendants(el);
-        if (el && args.paintAncestors) addPaintedAncestors(el);
         // Address the element by its render id when it has one. `#id` must not
         // be used as an extra fallback here: an id is duplicated exactly when
         // two compositions share it, so `#id` would also unhide the other
@@ -693,7 +681,7 @@ export async function applyDomLayerMask(
 
       for (const id of args.hide) {
         const el = window.__hfMediaEl?.(id) ?? document.getElementById(id);
-        if (el instanceof HTMLElement && !paintedAncestors.has(el)) {
+        if (el instanceof HTMLElement) {
           rememberAndHideElement(el);
         }
         const img = document.getElementById(renderFrameId(id));
@@ -705,12 +693,10 @@ export async function applyDomLayerMask(
           rememberAndHideElement(colorGradingCanvas);
         }
       }
-      for (const el of paintedAncestors) rememberAndSetVisibility(el, "visible");
     },
     {
       show: showIds,
       hide: extraHideIds,
-      paintAncestors,
       renderIdAttr: MEDIA_RENDER_ID_ATTR,
       renderFramePrefix: RENDER_FRAME_ID_PREFIX,
       renderFrameSuffix: RENDER_FRAME_ID_SUFFIX,

@@ -249,6 +249,7 @@ export {
   DOM_LAYER_MASK_STYLE_ID,
   type BeginFrameResult,
 } from "./services/screenshotService.js";
+export { applySceneMask, removeSceneMask } from "./services/sceneMask.js";
 
 // ── Encoding ───────────────────────────────────────────────────────────────────
 export {

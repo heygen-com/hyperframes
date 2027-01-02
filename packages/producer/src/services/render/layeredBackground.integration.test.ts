@@ -18,7 +18,13 @@ const FPS = 30;
 const BLUE = [0, 80, 200];
 const GREEN = [10, 125, 60];
 
-const indexHtml = ({ body = "", root = "" }) => `<!DOCTYPE html>
+/** Both scenes for the whole film, or one after the other, cut inside the transition. */
+const clipTimes = (name: string, cutAt: number) => {
+  const [start, end] = !cutAt ? [0, 1] : name === "a" ? [0, cutAt] : [cutAt, 1];
+  return `data-start="${start}" data-duration="${end - start}"`;
+};
+
+const indexHtml = ({ body = "", root = "", backdrop = "", cutAt = 0 }) => `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
@@ -37,9 +43,10 @@ const indexHtml = ({ body = "", root = "" }) => `<!DOCTYPE html>
 <body>
   <div id="main" data-composition-id="main" data-width="${WIDTH}" data-height="${HEIGHT}"
     data-start="0" data-duration="1">
+    <div style="position: absolute; inset: 0; ${backdrop}"></div>
     ${["a", "b"]
       .map(
-        (name) => `<section id="scene-${name}" class="scene clip" data-start="0" data-duration="1">
+        (name) => `<section id="scene-${name}" class="scene clip" ${clipTimes(name, cutAt)}>
       <div class="inner" data-composition-id="inner-${name}"></div><div class="box"></div>
     </section>`,
       )
@@ -123,6 +130,7 @@ describe.skipIf(NO_FFMPEG)("the background under a shader transition", () => {
   afterAll(() => rmSync(root, { recursive: true, force: true }));
 
   const blue = `background: rgb(${BLUE});`;
+  const white = "background: #fff;";
   it.each([
     ["the composition root, one pass", { root: blue }, "mp4", 1],
     ["the composition root, two workers", { root: blue }, "mp4", 2],
@@ -130,6 +138,9 @@ describe.skipIf(NO_FFMPEG)("the background under a shader transition", () => {
     ["the composition root, in chunks", { root: blue }, "mp4", "chunks"],
     ["the page, one pass", { body: blue }, "mp4", 1],
     ["the page, in chunks", { body: blue }, "mp4", "chunks"],
+    ["an element under the scenes", { root: white, backdrop: blue }, "mp4", 1],
+    ["an element under the scenes, in chunks", { root: white, backdrop: blue }, "mp4", "chunks"],
+    ["a film whose scenes are cut mid-transition", { root: blue, cutAt: 0.5 }, "mp4", 1],
   ] as const)(
     "keeps the background of %s",
     async (name, css, format, how) => {
@@ -149,7 +160,7 @@ describe.skipIf(NO_FFMPEG)("the background under a shader transition", () => {
         }
       };
       expectColour(4, 4, BLUE);
-      expectColour(150, 4, GREEN);
+      if (!("cutAt" in css)) expectColour(150, 4, GREEN);
     },
     300_000,
   );
