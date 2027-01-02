@@ -25,7 +25,11 @@ import type { StudioApiAdapter } from "../types.js";
 import { isAudioFile } from "../helpers/mime.js";
 import { clipRetimesByScript, scriptQueryRoot } from "../helpers/clipScripts.js";
 import { lengthIsTimeline } from "../helpers/compositionInputs.js";
-import { createFileAtomically, replaceFileAtomically } from "@hyperframes/core/atomic-file";
+import {
+  createCopyAtomically,
+  createFileAtomically,
+  replaceFileAtomically,
+} from "@hyperframes/core/atomic-file";
 import { catchHeldRename, isWindowsHold, retryWindowsHold } from "@hyperframes/core/rename-retry";
 import { generateWaveformCache } from "../helpers/waveform.js";
 import { validateUploadedMediaBuffer } from "../helpers/mediaValidation.js";
@@ -3709,7 +3713,7 @@ export function registerFileRoutes(api: Hono, adapter: StudioApiAdapter): void {
 
     ensureDir(project.dir, destAbs);
     try {
-      createFileAtomically(destAbs, readFileSync(srcAbs));
+      await createCopyAtomically(srcAbs, destAbs);
     } catch (error) {
       if (!error || typeof error !== "object" || !("code" in error) || error.code !== "EEXIST") {
         throw error;

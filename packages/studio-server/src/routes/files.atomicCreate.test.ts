@@ -12,6 +12,7 @@ vi.mock("node:fs", async (importOriginal) => {
   return {
     ...actual,
     openSync: vi.fn(actual.openSync),
+    readFileSync: vi.fn(actual.readFileSync),
     writeFileSync: vi.fn(actual.writeFileSync),
   };
 });
@@ -92,4 +93,19 @@ it.each([
   expect(fs.readFileSync(join(project, name), "utf-8")).toBe(content);
   expect(writesOpenedOn(name)).toEqual([]);
   expect(fs.readdirSync(project).filter((entry) => entry.endsWith(".tmp"))).toEqual([]);
+});
+
+// A film can be larger than the memory, and Node refuses to read a file of over 2 GiB whole.
+it("duplicates a film without reading it into this process", async () => {
+  fs.writeFileSync(join(project, "film.mp4"), "film");
+  const response = await app().request("http://localhost/projects/demo/duplicate-file", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ path: "film.mp4" }),
+  });
+
+  expect(response.status).toBe(201);
+  const reads = vi.mocked(fs.readFileSync).mock.calls.map(([path]) => String(path));
+  expect(reads.filter((path) => path.endsWith("film.mp4"))).toEqual([]);
+  expect(fs.readFileSync(join(project, "film (copy).mp4"), "utf-8")).toBe("film");
 });
