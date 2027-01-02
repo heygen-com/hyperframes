@@ -241,22 +241,60 @@ RULES: list[Rule] = [
 ]
 
 
+_WORD = re.compile(r"[\w$]+")
+
+# After one of these words a `/` starts a regular expression, not a division.
+_REGEX_AFTER_WORDS = frozenset(
+    "return typeof instanceof in of new delete void throw case do else yield await".split()
+)
+
+# The `)` closing one of these conditions is followed by a statement, so a `/` there
+# starts a regular expression too. Any other `)` ends a value.
+_CONDITION_WORDS = frozenset("if while for with".split())
+
+
+def _regex_literal_end(src: str, i: int) -> int | None:
+    """Return the index just past the regular expression literal opening at `i`, if it closes."""
+    j = i + 1
+    in_class = False
+    while j < len(src) and src[j] != "\n":
+        c = src[j]
+        if c == "\\":
+            j += 2
+            continue
+        if c == "[":
+            in_class = True
+        elif c == "]":
+            in_class = False
+        elif c == "/" and not in_class:
+            return j + 1
+        j += 1
+    return None
+
+
 def _find_matching_paren(src: str, open_idx: int) -> int | None:
     """Given the index of an open `(`, return the index of its matching `)`.
 
     Skips parens that appear inside `'...'`, `"..."`, or `` `...` `` string
-    literals. Returns None if no matching close paren is found.
+    literals, `/.../` regular expression literals and `//` / `/* */` comments.
+    Returns None if no matching close paren is found.
 
-    This is good enough for hand-written Remotion source. It does not handle
-    template-literal interpolations `${...}` recursively or comments — both
-    are uncommon in Remotion code we expect to lint and would only matter
-    if the unbalanced paren landed inside such a region.
+    Comments have to be skipped, not just parens in them: the apostrophe in
+    `// don't` would otherwise open a string that swallows the call's `)`.
+    A regular expression is skipped whole, so an escaped slash followed by its
+    closing `/` is not read as a `//` comment. A `/` divides after a value (an
+    identifier, a number, a literal, `]` or a `)` that does not close an `if`-like
+    condition) and opens a regular expression anywhere else. Template-literal
+    interpolations `${...}` are not handled recursively.
     """
     if open_idx >= len(src) or src[open_idx] != "(":
         return None
-    depth = 0
+    conditions: list[bool] = []  # per open paren: does it hold an `if`-like condition?
     i = open_idx
     in_str: str | None = None
+    after_value = False
+    word = ""  # the last token, if it was a word and not a property name
+    after_dot = False
     while i < len(src):
         c = src[i]
         if in_str is not None:
@@ -265,18 +303,50 @@ def _find_matching_paren(src: str, open_idx: int) -> int | None:
                 continue
             if c == in_str:
                 in_str = None
+                after_value = True
             i += 1
             continue
         if c in ("'", '"', "`"):
             in_str = c
             i += 1
             continue
+        if src.startswith("//", i):
+            newline = src.find("\n", i)
+            i = len(src) if newline == -1 else newline + 1
+            continue
+        if src.startswith("/*", i):
+            close = src.find("*/", i + 2)
+            i = len(src) if close == -1 else close + 2
+            continue
+        if c.isspace():
+            i += 1
+            continue
+        if match := _WORD.match(src, i):
+            word = "" if after_dot else match.group()
+            after_value = word not in _REGEX_AFTER_WORDS
+            after_dot = False
+            i = match.end()
+            continue
+        if c == "/" and not after_value:
+            end = _regex_literal_end(src, i)
+            if end is not None:
+                i = end
+                after_value = True
+                continue
+        if src.startswith(("++", "--"), i):
+            i += 2  # `n++ / 2` divides: a postfix operator leaves the value a value
+            continue
         if c == "(":
-            depth += 1
+            conditions.append(word in _CONDITION_WORDS)
+            after_value = False
         elif c == ")":
-            depth -= 1
-            if depth == 0:
+            after_value = not conditions.pop()
+            if not conditions:
                 return i
+        elif c != "!":  # a TypeScript `url!` is still a value, and `!/re/` still is not
+            after_value = c == "]"
+        word = ""
+        after_dot = c == "."
         i += 1
     return None
 
