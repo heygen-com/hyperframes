@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>chunk-boundary: anime.js v5</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/gsap/3.12.2/gsap.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/animejs@5.0.1/dist/bundles/anime.umd.min.js"></script>
+    <style>
+      body,
+      html {
+        margin: 0;
+        padding: 0;
+        width: 320px;
+        height: 180px;
+        background: #0f172a;
+        overflow: hidden;
+      }
+      #main-comp {
+        position: relative;
+        width: 320px;
+        height: 180px;
+      }
+      #box,
+      #badge {
+        position: absolute;
+        left: 0;
+        width: 40px;
+        height: 40px;
+        border-radius: 6px;
+      }
+      #box {
+        top: 20px;
+        background: #ec4899;
+      }
+      #badge {
+        top: 120px;
+        left: 240px;
+        background: #22d3ee;
+      }
+      #bar {
+        position: absolute;
+        left: 0;
+        bottom: 0;
+        width: 320px;
+        height: 8px;
+        transform-origin: 0 50%;
+      }
+      .dot {
+        position: absolute;
+        top: 80px;
+        width: 20px;
+        height: 20px;
+        border-radius: 50%;
+        background: #facc15;
+      }
+    </style>
+  </head>
+  <body>
+    <div
+      id="main-comp"
+      data-composition-id="main-comp"
+      data-width="320"
+      data-height="180"
+      data-start="0"
+      data-duration="2"
+    >
+      <div id="box"></div>
+      <div class="dot" style="left: 20px"></div>
+      <div class="dot" style="left: 60px"></div>
+      <div class="dot" style="left: 100px"></div>
+      <div id="badge"></div>
+      <div id="bar"></div>
+    </div>
+
+    <script>
+      // Real v5 instances pushed straight onto __hfAnime, each with a hand-off on a chunk seam
+      // (frames 15, 30 and 45 at chunkSize 15), so a chunk that starts on a fresh page must
+      // reach the same pixels as one that rendered every earlier frame.
+      window.__hfAnime = window.__hfAnime || [];
+
+      // Seam at frame 30: a second child takes translateX over from the first at 1000 ms.
+      const moves = anime.createTimeline({ autoplay: false, defaults: { ease: "linear" } });
+      moves
+        .add("#box", { translateX: [0, 140], rotate: [0, 180], duration: 1000 }, 0)
+        .add("#box", { translateX: 280, duration: 1000 }, 1000);
+      window.__hfAnime.push(moves);
+
+      // Seam at frame 15: a staggered child whose first dot starts at 500 ms.
+      const dots = anime.createTimeline({ autoplay: false, defaults: { ease: "inOutQuad" } });
+      dots.add(".dot", { translateY: [0, 60], duration: 400, delay: anime.stagger(100) }, 500);
+      window.__hfAnime.push(dots);
+
+      // Seam at frame 45: a child whose from values must already show on frames before 1500 ms.
+      const badge = anime.createTimeline({ autoplay: false });
+      badge.add("#badge", { opacity: [0.2, 1], scale: [0.5, 1], duration: 400, ease: "outExpo" }, 1500);
+      window.__hfAnime.push(badge);
+
+      // A standalone animate() runs from composition time 0.
+      const pulse = anime.animate("#bar", {
+        backgroundColor: ["#334155", "#a3e635"],
+        scaleX: [0, 1],
+        duration: 2000,
+        ease: "linear",
+        autoplay: false,
+      });
+      window.__hfAnime.push(pulse);
+
+      const dur = gsap.timeline({ paused: true });
+      window.__timelines = window.__timelines || {};
+      window.__timelines["main-comp"] = dur;
+      dur.to({}, { duration: 2 }, 0);
+    </script>
+  </body>
+</html>
