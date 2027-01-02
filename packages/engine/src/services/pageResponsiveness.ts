@@ -34,8 +34,10 @@ export class PageScriptBusyError extends Error {
 export class PageCrashedError extends Error {
   constructor(cause?: unknown) {
     super(
-      "[Render] Page crashed: the browser page process crashed or was killed, most likely out of memory. " +
-        "Retry with --workers 1 or --low-memory-mode.",
+      "[Render] Page crashed: the browser page process crashed or was killed. This often means a script on " +
+        "the page asked for more memory than the browser allows: look for code that copies a whole video or " +
+        "audio file into an array, or a loop that keeps adding data. If the computer itself ran out of memory, " +
+        "close other programs or retry with --workers 1.",
     );
     this.name = "PageCrashedError";
     if (cause !== undefined) this.cause = cause;

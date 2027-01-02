@@ -830,6 +830,23 @@ describe("the busy stack reported when the watchdog trips", () => {
   });
 });
 
+describe("PageCrashedError", () => {
+  // HyperFrames Desktop retries an export once with one worker when the error text says "out of memory",
+  // and other readers look for "Page crashed"; dropping either phrase switches them off without an error.
+  it("keeps the phrases other programs look for", () => {
+    const { message } = new PageCrashedError();
+    expect(message).toMatch(/^\[Render\] Page crashed: /);
+    expect(message).toMatch(/out of memory/);
+  });
+
+  it("names the page's own script first and suggests one worker only when the computer ran out of memory", () => {
+    const { message } = new PageCrashedError();
+    expect(message).toContain("a script on the page asked for more memory than the browser allows");
+    expect(message).toMatch(/If the computer itself ran out of memory, .*--workers 1\.$/);
+    expect(message).not.toContain("--low-memory-mode");
+  });
+});
+
 describe("sessionFailure", () => {
   it("prefers a crash verdict over the Target closed that follows closing the page", () => {
     const crashed = new PageCrashedError(new Error("Page crashed!"));

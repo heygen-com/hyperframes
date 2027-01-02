@@ -2791,11 +2791,13 @@ does not.
   names are left out. Reading that line takes up to 2 s more before the page is
   closed.
 - **The browser page process crashed.** If Chrome's page process dies or is
-  killed, often from running out of memory, the render treats that as a browser
-  failure. Segmented capture retries the segment once on a fresh browser. After
-  that retry is exhausted, the error says the page crashed and suggests
-  `--workers 1` or `--low-memory-mode`. This is not the busy-script failure
-  above: the composition did not keep the page in a loop.
+  killed, the render treats that as a browser failure. Segmented capture retries
+  the segment once on a fresh browser. After that retry is exhausted, the error
+  says the page crashed. It often means a script on the page asked for more
+  memory than the browser allows, for example by copying a whole video or audio
+  file into an array, so look for that first. `--workers 1` helps mainly when the
+  machine itself ran out of memory. This is not the busy-script failure above:
+  the composition did not keep the page in a loop.
 
 #### Long renders and the capture path
 
