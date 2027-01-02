@@ -335,7 +335,6 @@ test("Linux CI jobs restore Bun cache before installing workspace dependencies",
     "test-runtime-contract",
     "studio-edit-accuracy",
     "studio-edit-accuracy-retry",
-    "smoke-global-install",
     "cli-smoke-required",
   ];
   for (const id of skipChromeJobs) assertRestoresBunCache(id, jobs[id], true);

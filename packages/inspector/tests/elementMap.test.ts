@@ -254,6 +254,21 @@ test("mixed source text and entities stay on the authored words", () => {
   }
 });
 
+test("keeps authored text around raw-text tags after İstanbul", () => {
+  const dir = mkdtempSync(join(tmpdir(), "inspect-map-"));
+  try {
+    const html =
+      '<title>İstanbul</title><div id="wrap"><div id="start">Go<SCRIPT></SCRIPT></div>Tail</div>' +
+      '<h1 id="heading">İstanbul<STYLE>.unused{}</STYLE>Hello</h1>';
+    writeFileSync(join(dir, "index.html"), html);
+    const result = formatElementMap(withAuthoredState(collect(html), authoredHtml(dir))).text;
+    assert.match(result, /#start[^\n]*"Go"/);
+    assert.match(result, /#heading[^\n]*"İstanbulHello"/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("an element whose live classes drop an authored one keeps its live state", () => {
   const dir = mkdtempSync(join(tmpdir(), "inspect-map-"));
   try {

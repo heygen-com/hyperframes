@@ -68,6 +68,32 @@ fade("#b", 2);`;
     expect(unrollComputedTimeline(script)).toBe(script);
   });
 
+  it.each([
+    ["to", "{ x: 100, delay: 0.25 * (i + 1) }"],
+    ["from", "{ opacity: 0, delay: 0.25 * (i + 1) }"],
+    ["set", "{ opacity: 1, delay: 0.25 * (i + 1) }"],
+  ])("keeps the delay of each tl.%s", (method, vars) => {
+    const script = `const tl = gsap.timeline();
+["#a", "#b"].forEach((el, i) => { tl.${method}(el, ${vars}, 1); });`;
+    const out = unrollComputedTimeline(script);
+    expect(out).not.toContain("forEach");
+    expect(
+      parseGsapScriptAcorn(out).animations.map((a) => [a.resolvedStart, a.inspectionTiming?.delay]),
+    ).toEqual([
+      [1, 0.25],
+      [1, 0.5],
+    ]);
+  });
+
+  it.each(["LEAD_IN", "(i) => i * 0.1", '"random(0, 1)"'])(
+    "leaves a loop as authored when a tween delay is %s",
+    (delay) => {
+      const script = `const tl = gsap.timeline();
+["#a", "#b"].forEach((el) => { tl.to(el, { x: 100, delay: ${delay} }, 1); });`;
+      expect(unrollComputedTimeline(script)).toBe(script);
+    },
+  );
+
   it("still unrolls a sibling statement whose timing is fully known", () => {
     const script = `const tl = gsap.timeline();
 function fade(sel, at, len) { tl.to(sel, { opacity: 1, duration: len }, at); }

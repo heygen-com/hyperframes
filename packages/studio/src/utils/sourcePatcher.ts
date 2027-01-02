@@ -3,7 +3,13 @@ import {
   decodeAuthoredAttribute,
   HTML_ATTRIBUTE_ENTITIES,
 } from "@hyperframes/parsers";
-import { stampHfIdsInPlace } from "@hyperframes/parsers/hf-ids";
+import { stampHfIdsInPlace, walkCompositionDescendants } from "@hyperframes/parsers/hf-ids";
+import { dependentClipEnds } from "@hyperframes/parsers/reference-resolver";
+import {
+  parseStartExpression,
+  setClipAttribute,
+  writeClipTiming,
+} from "@hyperframes/core/composition-contract";
 
 /**
  * Source Patcher — Maps visual property edits back to source HTML files.
@@ -119,6 +125,8 @@ export interface PatchOperation {
   type: "inline-style" | "attribute" | "text-content" | "html-attribute" | "rich-text";
   property: string;
   value: string | null;
+  /** Length on the timeline when a reference start and an end are the only timing. */
+  resolvedDuration?: number;
   childSelector?: string;
   childIndex?: number;
   childCount?: number;
@@ -127,6 +135,8 @@ export interface PatchOperation {
 export interface PatchTarget {
   id?: string | null;
   hfId?: string;
+  attributeIndex?: number;
+  trackIndex?: string;
   selector?: string;
   selectorIndex?: number;
 }
@@ -253,14 +263,46 @@ function replaceTagAtMatch(html: string, match: TagMatch, newTag: string): strin
   return `${html.slice(0, match.start)}${newTag}${html.slice(match.end)}`;
 }
 
-function findTagByAttribute(html: string, name: string, value: string): TagMatch | null {
-  const found = scanHtmlOpeningTags(html).find((tag) => {
+function attributeMatches(name: string, value: string) {
+  return (tag: ReturnType<typeof scanHtmlOpeningTags>[number]) => {
     const attr = tag.attributes.find((attr) => attr.name === name);
     return tag.closed && attr?.kind === "value" && decodeAuthoredAttribute(attr.value) === value;
-  });
+  };
+}
+
+export function hasUniqueSourceId(html: string, id: string | null, hfId?: string): boolean {
+  if (!id && !hfId) return false;
+  const matches = id ? attributeMatches("id", id) : attributeMatches("data-hf-id", hfId!);
+  return scanHtmlOpeningTags(html).filter(matches).length === 1;
+}
+
+function findTagByAttribute(
+  html: string,
+  name: string,
+  value: string,
+  target?: PatchTarget,
+): TagMatch | null {
+  const tags = scanHtmlOpeningTags(html);
+  const matches = attributeMatches(name, value);
+  const found =
+    target?.attributeIndex !== undefined || target?.trackIndex !== undefined
+      ? repeatedTag(tags.filter(matches), target)
+      : tags.find(matches);
   return found
     ? { tag: html.slice(found.start, found.bodyEnd), start: found.start, end: found.bodyEnd }
     : null;
+}
+
+function repeatedTag(tags: ReturnType<typeof scanHtmlOpeningTags>, target?: PatchTarget) {
+  if (tags.length < 2) return tags[0];
+  if (target?.trackIndex !== undefined) {
+    const onTrack = tags.filter((tag) => {
+      const attr = tag.attributes.find((attr) => attr.name === "data-track-index");
+      return attr?.kind === "value" && decodeAuthoredAttribute(attr.value) === target.trackIndex;
+    });
+    if (onTrack.length === 1) return onTrack[0];
+  }
+  return tags[target?.attributeIndex ?? 0];
 }
 
 function findTagByClass(html: string, target: PatchTarget): TagMatch | null {
@@ -287,12 +329,12 @@ export function servedSource(html: string, target: PatchTarget): string {
 
 export function findTagByTarget(html: string, target: PatchTarget): TagMatch | null {
   if (target.hfId) {
-    const result = findTagByAttribute(html, "data-hf-id", target.hfId);
+    const result = findTagByAttribute(html, "data-hf-id", target.hfId, target);
     if (result) return result;
   }
 
   if (target.id) {
-    const result = findTagByAttribute(html, "id", target.id);
+    const result = findTagByAttribute(html, "id", target.id, target);
     if (result) return result;
   }
 
@@ -331,23 +373,67 @@ export function readTagSnippetByTarget(html: string, target: PatchTarget): strin
 function patchAttributeByTarget(
   html: string,
   target: PatchTarget,
-  attr: string,
-  value: string | null,
+  { property, value, resolvedDuration }: PatchOperation,
 ): string {
   const match = findTagByTarget(html, target);
   if (!match) return html;
-  const name = attr.startsWith("data-") ? attr : `data-${attr}`;
-  const edit: AttributeEdit = value === null ? { kind: "remove" } : { kind: "value", value };
-  return replaceTagAtMatch(html, match, patchTagAttribute(match.tag, name, edit));
+  const name = property.startsWith("data-") ? property : `data-${property}`;
+  const attributes = tagWriter(match.tag);
+  if (value === null) attributes.removeAttribute(name);
+  else setClipAttribute(attributes, name, value, () => resolvedDuration);
+  const edited = replaceTagAtMatch(html, match, attributes.source());
+  if (edited === html || (name !== "data-start" && name !== "data-duration")) return edited;
+  return updateAnchoredClips(edited, match.start);
 }
 
-function patchAttribute(
-  html: string,
-  elementId: string,
-  attr: string,
-  value: string | null,
-): string {
-  return patchAttributeByTarget(html, { id: elementId }, attr, value);
+function updateAnchoredClips(html: string, anchorStart: number): string {
+  if (!/data-end/i.test(html)) return html;
+  const tags = scanHtmlOpeningTags(html).filter((tag) => {
+    if (tag.start === anchorStart) return true;
+    const attr = tag.attributes.find((item) => item.name === "data-start");
+    return (
+      attr?.kind === "value" &&
+      parseStartExpression(decodeAuthoredAttribute(attr.value))?.kind === "reference"
+    );
+  });
+  if (tags.length < 2) return html;
+  // Temporary offsets join the parser's scene-aware lookup to the original bytes. Never serialize the DOM.
+  const marker = "data-hf-edit-offset";
+  const parts: string[] = [];
+  let cursor = 0;
+  for (const { start, name } of tags) {
+    const pos = start + name.length + 1;
+    parts.push(html.slice(cursor, pos), ` ${marker}="${start}"`);
+    cursor = pos;
+  }
+  const doc = new DOMParser().parseFromString(parts.join("") + html.slice(cursor), "text/html");
+  const nodes = new Map<number, Element>();
+  walkCompositionDescendants(doc, (el) => {
+    if (el.hasAttribute(marker)) nodes.set(Number(el.getAttribute(marker)), el);
+  });
+  const anchor = nodes.get(anchorStart);
+  if (!anchor) return html;
+  const children = new Set(dependentClipEnds(doc, [anchor], nodes.values()));
+  const affected = tags.filter(({ start }) => children.has(nodes.get(start)!)).reverse();
+  for (const { start, bodyEnd } of affected) {
+    const child = tagWriter(html.slice(start, bodyEnd));
+    writeClipTiming(child, {});
+    html = html.slice(0, start) + child.source() + html.slice(bodyEnd);
+  }
+  return html;
+}
+
+export function tagWriter(tag: string) {
+  return {
+    source: () => tag,
+    getAttribute: (attr: string) => readTagAttribute(tag, attr) ?? null,
+    setAttribute(attr: string, next: string) {
+      tag = patchTagAttribute(tag, attr, { kind: "value", value: next });
+    },
+    removeAttribute(attr: string) {
+      tag = patchTagAttribute(tag, attr, { kind: "remove" });
+    },
+  };
 }
 
 /**
@@ -451,7 +537,7 @@ export function applyPatch(html: string, elementId: string, op: PatchOperation):
     case "inline-style":
       return patchInlineStyle(html, elementId, op.property, op.value);
     case "attribute":
-      return patchAttribute(html, elementId, op.property, op.value);
+      return patchAttributeByTarget(html, { id: elementId }, op);
     case "html-attribute":
       return patchHtmlAttribute(html, elementId, op.property, op.value);
     case "text-content":
@@ -463,7 +549,7 @@ export function applyPatch(html: string, elementId: string, op: PatchOperation):
 
 export function applyPatchByTarget(html: string, target: PatchTarget, op: PatchOperation): string {
   const source = servedSource(html, target);
-  if (target.id) {
+  if (target.id && target.attributeIndex === undefined) {
     const patchedById = applyPatch(source, target.id, op);
     if (patchedById !== source || (!target.selector && !target.hfId)) {
       return patchedById;
@@ -474,7 +560,7 @@ export function applyPatchByTarget(html: string, target: PatchTarget, op: PatchO
     case "inline-style":
       return patchInlineStyleByTarget(source, target, op.property, op.value);
     case "attribute":
-      return patchAttributeByTarget(source, target, op.property, op.value);
+      return patchAttributeByTarget(source, target, op);
     case "html-attribute":
       return patchHtmlAttributeByTarget(source, target, op.property, op.value);
     case "text-content":

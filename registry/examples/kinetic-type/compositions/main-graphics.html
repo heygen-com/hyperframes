@@ -186,7 +186,6 @@
         font-weight: 900;
         text-transform: uppercase;
         margin-top: 10px;
-        transform: scale(0);
       }
       .hook-wrote-themselves {
         font-size: 48px;
@@ -494,7 +493,12 @@
       // --- Scene 1: Hook (0s - 2.0s) ---
       tl.set("#scene-1", { opacity: 1, clipPath: "none" }, 0);
       tl.to(".hook-what-if", { opacity: 1, y: -30, duration: 0.8, ease: "power3.out" }, 0.2);
-      tl.to(".hook-motion-graphics", { scale: 1, duration: 0.8, ease: "back.out(1.7)" }, 0.5);
+      tl.fromTo(
+        ".hook-motion-graphics",
+        { scale: 0 },
+        { scale: 1, duration: 0.8, ease: "back.out(1.7)" },
+        0.5,
+      );
       tl.fromTo(
         ".hook-wrote-themselves",
         { x: 100, opacity: 0 },

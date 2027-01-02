@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import {
   copyFileSync,
   existsSync,
@@ -10,7 +10,8 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import * as producerPackage from "../../package.json";
 import {
   DrawElementCaptureError,
   DrawElementVerificationError,
@@ -410,6 +411,7 @@ function render(
   resumeSegments = false,
   { root, cache } = freshDirs(),
   config: {
+    browserGpuMode?: "hardware" | "software";
     forceScreenshot?: boolean;
     useDrawElement?: boolean;
     lowMemoryMode?: boolean;
@@ -558,6 +560,35 @@ it("never resumes a failed drawElement attempt's segments, even when they can't 
   state.attempts = [];
   await expect(render(true, shared)).rejects.toThrow(RETRY_REACHED);
   expect(state.attempts.map(({ completedSegments }) => completedSegments)).toEqual([0]);
+});
+
+async function interruptAndResume(changeVersion: () => void) {
+  const shared = freshDirs();
+  const config = { browserGpuMode: "software", forceScreenshot: true } as const;
+  state.resumeKey = Buffer.alloc(32, 1);
+  state.failures = [new Error("interrupted")];
+  await expect(render(true, shared, config)).rejects.toThrow("interrupted");
+  changeVersion();
+  await expect(render(true, shared, config)).rejects.toThrow(RETRY_REACHED);
+  return state.attempts.map(({ segmentDir }) => dirname(segmentDir));
+}
+
+it("starts a fresh segment cache after a HyperFrames upgrade outside npm", async () => {
+  vi.stubEnv("npm_package_version", undefined);
+  const version = vi.spyOn(producerPackage, "version", "get").mockReturnValue("0.10.81");
+  onTestFinished(() => version.mockRestore());
+  const [before, after] = await interruptAndResume(() => version.mockReturnValue("0.10.82"));
+  expect.soft(after).not.toBe(before);
+  expect(state.attempts[1]?.completedSegments).toBe(0);
+});
+
+it("resumes the same segments when only the project's npm version changes", async () => {
+  vi.stubEnv("npm_package_version", "1.0.0");
+  const [before, after] = await interruptAndResume(() =>
+    vi.stubEnv("npm_package_version", "2.0.0"),
+  );
+  expect.soft(after).toBe(before);
+  expect(state.attempts[1]?.completedSegments).toBe(1);
 });
 
 it("resumes an interrupted screenshot retry with the segments it finished", async () => {

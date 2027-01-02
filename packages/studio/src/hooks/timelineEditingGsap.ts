@@ -1,3 +1,4 @@
+import { setClipAttribute } from "@hyperframes/core/composition-contract";
 import { formatTimelineAttributeNumber } from "../player/components/timelineEditing";
 
 export function patchDocumentRootDuration(
@@ -9,6 +10,6 @@ export function patchDocumentRootDuration(
   const root =
     nodes.find((node) => !node.parentElement?.closest("[data-composition-id]")) ?? nodes[0] ?? null;
   if (!root) return false;
-  root.setAttribute("data-duration", formatTimelineAttributeNumber(contentEnd));
+  setClipAttribute(root, "data-duration", formatTimelineAttributeNumber(contentEnd));
   return true;
 }

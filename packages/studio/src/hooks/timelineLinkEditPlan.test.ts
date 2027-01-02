@@ -88,7 +88,9 @@ describe("planLinkEdit into sync", () => {
   it("moves one clip's start, leaving its partner and link alone", () => {
     const plan = planLinkEdit({ kind: "move-into-sync", element: late, start: 2 }, [video, late]);
     expect(plan?.label).toBe("Move into Sync");
-    const html = plan?.transform(drifted) ?? "";
+    const html =
+      plan?.transform(drifted.replace('data-start="2.5"', 'data-start="2.5" data-end="8.5"')) ?? "";
+    expect(html).not.toContain("data-end=");
     expect(html).toContain('id="talk-audio" src="talk.mp4" data-sync-origin="lk-1" data-start="2"');
     expect(html).toContain('id="talk" src="talk.mp4" muted data-sync-origin="lk-1" data-start="2"');
   });

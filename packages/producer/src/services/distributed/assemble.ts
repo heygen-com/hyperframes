@@ -24,7 +24,7 @@ import {
  * for moving `outputPath` to its orchestration-level storage.
  */
 
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { copyFile } from "node:fs/promises";
 import { localContainerInputArgs } from "@hyperframes/parsers/ff-binaries";
 import { basename, dirname, join } from "node:path";
@@ -41,6 +41,7 @@ import {
   runFfmpeg,
   appendSoftwareEncoderThreadsArg,
 } from "@hyperframes/engine";
+import { checkRenderOutput } from "@hyperframes/core/projects";
 import { publishUnlessCancelled } from "@hyperframes/core/rename-retry";
 import { fpsToFfmpegArg } from "@hyperframes/core";
 import { defaultLogger, type ProducerLogger } from "../../logger.js";
@@ -51,6 +52,7 @@ import {
   type ProbeVideoFrameInfo,
   runFfprobeJson,
 } from "../render/audioPadTrim.js";
+import { ArtifactTransaction } from "../render/artifactTransaction.js";
 import { encoderFailureError } from "../render/encoderInterruption.js";
 import type { ChunkSliceJson, LockedRenderConfig } from "../render/stages/freezePlan.js";
 import { DISTRIBUTED_RENDER_CAPABILITIES, readPlanProtocolV1 } from "./planProtocol.js";
@@ -60,6 +62,7 @@ import type { DistributedFormat } from "./shared.js";
 import { createStagingDir } from "@hyperframes/core/atomic-file";
 import { MixedCaptureModesError } from "../render/perfSummary.js";
 import { removeWorkDir } from "./removeWorkDir.js";
+import { blendedChunksOf } from "./chunkLayeredCapture.js";
 import { assertChunkCount, isCaptureMode } from "./chunkObjectKeys.js";
 
 /**
@@ -154,9 +157,9 @@ export async function assemble(
   const start = Date.now();
   const log = options?.logger ?? defaultLogger;
   const cfr = options?.cfr === true;
-  assertAssembleMayStart(options, chunkOutputs.length);
+  options?.abortSignal?.throwIfAborted();
 
-  const plan = readAssemblePlan(planDir, chunkOutputs);
+  const plan = readAssemblePlan(planDir, chunkOutputs, options);
   const chunkPaths = chunkOutputs.flat();
   if (plan.dimensions.format === "png-sequence") {
     // ── 2a. png-sequence: merge frame directories with global re-numbering
@@ -169,6 +172,8 @@ export async function assemble(
     };
   }
 
+  const inputs = audioPath ? [...chunkPaths, audioPath] : chunkPaths;
+  checkRenderOutput(outputPath, "file", inputs);
   if (chunksAreStitchedMp4(planDir, cfr)) {
     const separateAudio = stitchesSeparateAudio(planDir) && audioPath !== null;
     await assertChunksShareColour(chunkPaths, "mov", options?.abortSignal);
@@ -216,8 +221,8 @@ export async function assemble(
     await assertChunksShareColour(chunkPaths, containerOf(ctx.format), ctx.signal);
     const videoSources = cfrEncoder ? [await reencodeCfr(ctx, chunkPaths, cfrEncoder)] : chunkPaths;
     const finalPath = join(workDir, `output.${format}`);
-    const audio = audioPath !== null && existsSync(audioPath) ? audioPath : null;
-    await writeJoined(ctx, videoSources, audio, finalPath);
+    await writeJoined(ctx, videoSources, audioPath, finalPath);
+    checkRenderOutput(outputPath, "file", inputs);
     await publishUnlessCancelled(finalPath, outputPath, { signal: ctx.signal });
     log.info("[assemble] stage timings", {
       ...stageMs,
@@ -238,30 +243,10 @@ export async function assemble(
   };
 }
 
-/** A cancel comes first, then the chunks' modes; both before any plan or chunk is read. */
-export function assertAssembleMayStart(
-  options:
-    | {
-        abortSignal?: AbortSignal;
-        chunkCaptureModes?: readonly (string | null | undefined)[];
-        allowUnreportedChunkModes?: boolean;
-        chunkLaunchModes?: readonly (string | null | undefined)[];
-        logger?: ProducerLogger;
-      }
-    | undefined,
-  chunkCount: number,
-): void {
-  options?.abortSignal?.throwIfAborted();
-  assertChunksShareCaptureMode(options?.chunkCaptureModes, chunkCount, {
-    allowUnreported: options?.allowUnreportedChunkModes,
-    launchModes: options?.chunkLaunchModes,
-    log: options?.logger,
-  });
-}
-
 /**
  * Given modes, every chunk has one supported mode and all are the same; no modes are not checked.
  * Given launch modes too, the chunks that reported one launched in the same mode.
+ * `blendedChunks` capture by screenshot by design, so neither comparison counts them.
  */
 export function assertChunksShareCaptureMode(
   modes: readonly (string | null | undefined)[] | undefined,
@@ -269,15 +254,18 @@ export function assertChunksShareCaptureMode(
   {
     allowUnreported = false,
     launchModes,
+    blendedChunks,
     log = defaultLogger,
   }: {
     allowUnreported?: boolean;
     launchModes?: readonly (string | null | undefined)[];
+    blendedChunks?: ReadonlySet<number>;
     log?: Pick<ProducerLogger, "warn">;
   } = {},
 ): void {
   if (modes === undefined) return;
-  const reported = [...new Set(modes.filter((mode) => typeof mode === "string"))];
+  const compared = <T>(list: readonly T[]) => list.filter((_, chunk) => !blendedChunks?.has(chunk));
+  const reported = [...new Set(compared(modes).filter((mode) => typeof mode === "string"))];
   if (!allowUnreported) {
     const unsupported = modes.findIndex((mode) => !isCaptureMode(mode));
     if (modes.length !== chunkCount || unsupported !== -1) {
@@ -290,7 +278,10 @@ export function assertChunksShareCaptureMode(
     }
   }
   if (reported.length > 1) throw new MixedCaptureModesError(reported);
-  if (launchModes) assertReportedLaunchModesAgree(launchModes, chunkCount, log);
+  if (launchModes) {
+    const chunks = chunkCount - (blendedChunks?.size ?? 0);
+    assertReportedLaunchModesAgree(compared(launchModes), chunks, log);
+  }
 }
 
 function assertReportedLaunchModesAgree(
@@ -315,7 +306,24 @@ function assertReportedLaunchModesAgree(
   }
 }
 
-function readAssemblePlan(planDir: string, chunkPaths: AssembleChunkPaths): PlanJsonForAssemble {
+function assertChunkFilesExist(chunkPaths: AssembleChunkPaths): void {
+  for (const [index, entry] of chunkPaths.entries()) {
+    if (typeof entry !== "string" && entry.length === 0) {
+      throw new Error(`[assemble] chunk ${index} has an empty list of parts`);
+    }
+  }
+  for (const path of chunkPaths.flat()) {
+    if (!existsSync(path)) {
+      throw new Error(`[assemble] chunk path does not exist: ${path}`);
+    }
+  }
+}
+
+function readAssemblePlan(
+  planDir: string,
+  chunkPaths: AssembleChunkPaths,
+  options: Parameters<typeof assemble>[4],
+): PlanJsonForAssemble {
   // ── 1. Validate planDir manifest matches chunkPaths shape ──────────────
   const planJsonPath = join(planDir, "plan.json");
   const chunksJsonPath = join(planDir, "meta", "chunks.json");
@@ -330,16 +338,13 @@ function readAssemblePlan(planDir: string, chunkPaths: AssembleChunkPaths): Plan
   }
   const chunks = JSON.parse(readFileSync(chunksJsonPath, "utf-8")) as ChunkSliceJson[];
   assertChunkCount(chunkPaths.length, chunks.length);
-  for (const [index, entry] of chunkPaths.entries()) {
-    if (typeof entry !== "string" && entry.length === 0) {
-      throw new Error(`[assemble] chunk ${index} has an empty list of parts`);
-    }
-  }
-  for (const path of chunkPaths.flat()) {
-    if (!existsSync(path)) {
-      throw new Error(`[assemble] chunk path does not exist: ${path}`);
-    }
-  }
+  assertChunksShareCaptureMode(options?.chunkCaptureModes, chunkPaths.length, {
+    allowUnreported: options?.allowUnreportedChunkModes,
+    launchModes: options?.chunkLaunchModes,
+    blendedChunks: blendedChunksOf(planDir),
+    log: options?.logger,
+  });
+  assertChunkFilesExist(chunkPaths);
 
   return plan;
 }
@@ -652,17 +657,28 @@ async function mergePngFrameDirs(
   startTimeMs: number,
   { signal, log }: { signal: AbortSignal | undefined; log: ProducerLogger },
 ): Promise<Omit<AssembleResult, typeof REFERENCE_BACKGROUND_FIELD>> {
-  mkdirSync(dirname(outputPath), { recursive: true });
-  const staging = createStagingDir(dirname(outputPath), `${basename(outputPath)}.assemble-work-`);
+  const transaction = new ArtifactTransaction(
+    outputPath,
+    "png-sequence",
+    undefined,
+    undefined,
+    log,
+    () => (audioPath === null ? chunkPaths : [...chunkPaths, audioPath]),
+  );
+  const staging = transaction.stagingPath;
   try {
-    const globalIdx = await copyPngFrames(chunkPaths, staging, audioPath, signal);
-    warnOnFrameCountMismatch(globalIdx, totalFrames);
+    mkdirSync(staging, { mode: 0o700 });
+    const framesEncoded = await copyPngFrames(chunkPaths, staging, audioPath, signal);
+    warnOnFrameCountMismatch(framesEncoded, totalFrames);
+    const fileSize = readdirSync(staging).reduce(
+      (size, name) => size + statSync(join(staging, name)).size,
+      0,
+    );
     signal?.throwIfAborted();
-    rmSync(outputPath, { recursive: true, force: true });
-    await publishUnlessCancelled(staging, outputPath, { signal });
-    return pngSequenceResult(outputPath, globalIdx, startTimeMs);
+    await transaction.commit(signal);
+    return { outputPath, framesEncoded, fileSize, durationMs: Date.now() - startTimeMs };
   } finally {
-    removeWorkDir(staging, log);
+    transaction.rollback();
   }
 }
 
@@ -696,7 +712,7 @@ async function copyPngFrames(
   // Pad-or-trim is encoder-side (audio length normalization for muxed
   // containers); png-sequence has no encoder, so we copy the audio
   // verbatim. The sidecar matches the in-process png-sequence convention.
-  if (audioPath !== null && existsSync(audioPath)) {
+  if (audioPath !== null) {
     await copyFile(audioPath, join(staging, MIXED_AUDIO_FILENAME));
   }
   return globalIdx;
@@ -714,26 +730,4 @@ function warnOnFrameCountMismatch(globalIdx: number, totalFrames: number): void 
         `plan.totalFrames=${totalFrames}. Using on-disk count.`,
     );
   }
-}
-
-function pngSequenceResult(
-  outputPath: string,
-  globalIdx: number,
-  startTimeMs: number,
-): Omit<AssembleResult, typeof REFERENCE_BACKGROUND_FIELD> {
-  let fileSize = 0;
-  for (const name of readdirSync(outputPath)) {
-    try {
-      fileSize += statSync(join(outputPath, name)).size;
-    } catch {
-      // ignore
-    }
-  }
-
-  return {
-    outputPath,
-    durationMs: Date.now() - startTimeMs,
-    framesEncoded: globalIdx,
-    fileSize,
-  };
 }

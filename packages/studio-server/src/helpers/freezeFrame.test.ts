@@ -87,7 +87,7 @@ describe("freezeExtractArgs", () => {
 
 const project = `<div data-composition-id="main" data-start="0" data-duration="10">
 <video id="talk" class="clip" src="talk.mp4" data-start="1" data-duration="6" data-media-start="2" data-track-index="0" data-link="L" style="left:10px;clip-path:inset(5px)"></video>
-<img id="later" class="clip" src="x.png" data-start="8" data-duration="1" data-track-index="0">
+<img id="later" class="clip" src="x.png" data-start="8" data-duration="1" data-end="9" data-track-index="0">
 <div id="other" class="clip" data-start="5" data-duration="2" data-track-index="2"></div>
 <audio id="talk-audio" class="clip" src="talk.mp4" data-start="1" data-duration="6" data-media-start="2" data-track-index="1" data-link="L"></audio>
 </div>`;
@@ -146,7 +146,25 @@ describe("applyFreezeFrameToHtml", () => {
     expect(timing(html, "talk-split")).toEqual(["5.2", "3.8"]);
     expect(at(html, "talk-split")?.getAttribute("data-media-start")).toBe("4.2");
     expect(timing(html, "later")).toEqual(["10", "1"]);
+    expect(at(html, "later")?.hasAttribute("data-end")).toBe(false);
     expect(timing(html, "other")).toEqual(["5", "2"]);
+  });
+
+  it("pushes a scene on the video's track, but not the clips on that scene's own clock", () => {
+    const film = `<div data-composition-id="main" data-start="0" data-duration="9">
+<video id="talk" class="clip" src="talk.mp4" data-start="0" data-duration="6" data-track-index="0"></video>
+<div id="outro" class="clip" data-composition-id="outro" data-start="6" data-duration="3" data-track-index="0">
+<h1 id="title" class="clip" data-start="3" data-duration="1" data-track-index="0"></h1></div>
+</div>`;
+    const frozen = applyFreezeFrameToHtml(film, {
+      target: { id: "talk" },
+      playhead: 3,
+      imageSrc: "still.png",
+    })!.html;
+    expect(timing(frozen, "talk-split")).toEqual(["5", "3"]);
+    expect(timing(frozen, "outro")).toEqual(["8", "3"]);
+    expect(timing(frozen, "title")).toEqual(["3", "1"]);
+    expect(frozen).toContain('data-composition-id="main" data-start="0" data-duration="11"');
   });
 
   it("splits the linked audio, leaving a silent gap, and links the right halves together", () => {

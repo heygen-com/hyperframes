@@ -2,6 +2,8 @@ import { normalizeErrorMessage } from "../../utils/errorMessage.js";
 import {
   CaptureFailure,
   classifyCaptureFailure,
+  isDrawElementCaptureError,
+  isDrawElementVerificationError,
   sessionFailure,
   isPageBusyOnly,
   type CaptureSession,
@@ -13,6 +15,15 @@ import {
   encoderFailureError,
 } from "./encoderInterruption.js";
 import { withWorkerPageErrors } from "./perfSummary.js";
+
+export function hasUntrustedFrames(error: unknown): boolean {
+  return isDrawElementVerificationError(error) || isDrawElementCaptureError(error);
+}
+
+export function failureAfterStall(caught: unknown, stalled: unknown): unknown {
+  if (stalled === undefined || hasUntrustedFrames(caught)) return caught;
+  return classifyCaptureFailure(caught).kind === "authoring" ? caught : stalled;
+}
 
 export class CaptureStageError extends CaptureFailure {
   readonly browserConsole: string[];

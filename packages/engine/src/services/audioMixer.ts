@@ -2,6 +2,7 @@
 import { usableCpuCount } from "./systemMemory.js";
 import { isSelfOrAncestorHidden, memberGroupKey, isMemberGroupHidden } from "./mediaHidden.js";
 import { closeSync, existsSync, mkdirSync, openSync, rmSync, writeFileSync } from "fs";
+import { access, constants } from "fs/promises";
 import { renameWithRetry } from "@hyperframes/core/rename-retry";
 import { removeScratch } from "@hyperframes/core/remove-scratch";
 import { join, dirname, isAbsolute, relative } from "path";
@@ -12,7 +13,7 @@ import {
   formatFfmpegSeconds,
   type AudioMetadata,
 } from "../utils/ffprobe.js";
-import { isNotMediaPayload } from "../utils/notMediaPayload.js";
+import { isNotMediaPayload, isStreamingPlaylist } from "../utils/notMediaPayload.js";
 import { assetRootsRefusal } from "../utils/assetRoots.js";
 import { urlInputArgs } from "../utils/urlInput.js";
 import { clampAudioGain, clipGain } from "@hyperframes/core/audio-gain";
@@ -388,6 +389,15 @@ interface ExtractResult {
   durationMs: number;
   error?: string;
   failure?: AudioProcessingFailure;
+}
+
+async function isPermissionDenied(path: string): Promise<boolean> {
+  try {
+    await access(path, constants.R_OK);
+    return false;
+  } catch (error) {
+    return error instanceof Error && "code" in error && error.code === "EACCES";
+  }
 }
 
 // Absolute paths are omitted: boundedDetail redacts them to end-of-line and they name the host.
@@ -1464,6 +1474,7 @@ async function mixThroughFloatSum(
   totalDuration: number,
   signal?: AbortSignal,
   config?: Partial<Pick<EngineConfig, "ffmpegProcessTimeout" | "audioGain">> & {
+    audioBitrate?: string;
     keepEncoderInputAt?: string;
     window?: { startSeconds: number; durationSeconds: number };
   },
@@ -1522,6 +1533,7 @@ async function mixThroughFloatSum(
     {
       signal,
       timeout,
+      audioBitrate: config?.audioBitrate,
     },
   );
   if (!encoded.success) {
@@ -1690,6 +1702,7 @@ export async function processCompositionAudio(
     masterFxChain?: string;
     urlByAbsentLocalPath?: ReadonlyMap<string, string>;
     audioSidecarUrlByLocalPath?: ReadonlyMap<string, string>;
+    audioBitrate?: string;
     keepEncoderInputAt?: string;
     /** Folders a local source must be in; one outside them, or private there, is never opened. Unset allows any folder. */
     assetRoots?: readonly string[];
@@ -1809,17 +1822,32 @@ export async function processCompositionAudio(
             return;
           }
 
+          if (!readInPlace && (await isPermissionDenied(srcPath))) {
+            failures.push({
+              stage: "source",
+              reason: "source_not_found",
+              owner: "user",
+              retryable: false,
+              elementId: element.id,
+              detail: boundedDetail(
+                `Audio element ${element.id} source cannot be opened: permission denied`,
+              ),
+            });
+            return;
+          }
+
           // A src that resolved to a text document is an authoring error, not an ffmpeg failure.
           if (await isNotMediaPayload(srcPath)) {
+            const found = (await isStreamingPlaylist(srcPath))
+              ? "streaming playlist"
+              : "text document (HTML/XML/JSON)";
             failures.push({
               stage: "source",
               reason: "invalid_media",
               owner: "user",
               retryable: false,
               elementId: element.id,
-              detail: boundedDetail(
-                `Audio element ${element.id} source is a text document (HTML/XML/JSON), not media`,
-              ),
+              detail: boundedDetail(`Audio element ${element.id} source is a ${found}, not media`),
             });
             return;
           }

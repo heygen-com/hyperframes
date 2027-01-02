@@ -6,8 +6,9 @@ import {
 import { mkdirSync, mkdtempSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import type { ChunkSliceJson } from "../render/stages/freezePlan.js";
+import type { ChunkSliceJson, LockedRenderConfig } from "../render/stages/freezePlan.js";
 import { assertChunksShareCaptureMode } from "./assemble.js";
+import { chunkBlendsShaderTransitions } from "./chunkLayeredCapture.js";
 import { writeStitchedMp4 } from "./mp4Stitch.js";
 import { plan, type DistributedRenderConfig } from "./plan.js";
 import { renderChunk } from "./renderChunk.js";
@@ -96,7 +97,11 @@ export async function renderSpan(
     const slices = JSON.parse(
       readFileSync(join(planDir, "meta", "chunks.json"), "utf-8"),
     ) as ChunkSliceJson[];
+    const encoder = JSON.parse(
+      readFileSync(join(planDir, "meta", "encoder.json"), "utf-8"),
+    ) as LockedRenderConfig;
     const parts: string[] = [];
+    const blendedParts = new Set<number>();
     const partModes: string[] = [];
     const partLaunchModes: (string | undefined)[] = [];
     for (const slice of slices) {
@@ -111,12 +116,16 @@ export async function renderSpan(
         frameRange: range,
         ...(config.abortSignal && { signal: config.abortSignal }),
       });
+      if (chunkBlendsShaderTransitions(encoder, range)) blendedParts.add(parts.length);
       parts.push(part);
       partModes.push(captureMode);
       partLaunchModes.push(launchCaptureMode);
     }
     throwIfAborted(config.abortSignal);
-    assertChunksShareCaptureMode(partModes, parts.length, { launchModes: partLaunchModes });
+    assertChunksShareCaptureMode(partModes, parts.length, {
+      launchModes: partLaunchModes,
+      blendedChunks: blendedParts,
+    });
     await writeStitchedMp4(parts, outputPath, undefined, config.abortSignal);
     return {
       ...referenceBackgroundResult(planned[REFERENCE_BACKGROUND_FIELD]),

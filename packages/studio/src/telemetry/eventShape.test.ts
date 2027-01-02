@@ -186,4 +186,24 @@ describe("errors leave no project name, even shaped", () => {
       );
     }
   });
+
+  it("gives a stalled render the same feedback properties whatever its page held", async () => {
+    const { shapeEventProperties } = await import("./eventShape");
+    const feedback = (page: string) => {
+      const message = `[Render] capture_chunk stalled: no progress for 60000ms (stuck at 74).${page}`;
+      return shapeEventProperties("studio_feedback", {
+        render_error: message,
+        render_stage: `Failed: ${message}`,
+      });
+    };
+    const page = (files: string, waits = "") =>
+      ` Page at the stall: 3 SVG shapes, 3 dashed (most dashes on one: 578072), 1 CSS filters, 0 canvases, 0 videos, 29 elements. ${waits}Files with no answer yet: ${files}.`;
+
+    const without = feedback("");
+    expect(without.render_error_shape).toBeDefined();
+    expect(without.render_stage_shape).toBeDefined();
+    expect(feedback(page("none"))).toEqual(without);
+    expect(feedback(page("image=2"))).toEqual(without);
+    expect(feedback(page("font=1", "Seek still waits for: hf-seek=1. "))).toEqual(without);
+  });
 });

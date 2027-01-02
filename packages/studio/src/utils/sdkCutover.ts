@@ -4,7 +4,7 @@ import type { DomEditSelection } from "../components/editor/domEditing";
 import type { PatchOperation } from "./sourcePatcher";
 import * as studioAvailability from "../components/editor/manualEditingAvailability";
 import { trackStudioEvent } from "./studioTelemetry";
-import { patchOpsToSdkEditOps } from "./sdkOpMapping";
+import { patchOpsToSdkEditOps, snapshotTimingChanges, type TimingChange } from "./sdkOpMapping";
 import { recordResolverParity, recordAnimationResolverParity } from "./sdkResolverShadow";
 import {
   hasSeveralTimelines,
@@ -169,10 +169,7 @@ export async function sdkTimingPersist(
   }
 }
 export async function sdkTimingBatchPersist(
-  changes: Array<{
-    hfId: string;
-    timingUpdate: { start?: number; duration?: number; trackIndex?: number };
-  }>,
+  changes: TimingChange[],
   targetPath: string,
   sdkSession: Composition | null | undefined,
   deps: CutoverDeps,
@@ -210,9 +207,10 @@ export async function sdkTimingBatchPersist(
       serializedBefore,
       deps,
       (session) => {
+        const moves = snapshotTimingChanges(session, changes);
         const untimedFrames = changes.filter((c) => session.getElement(c.hfId)?.start == null);
         for (const { hfId } of untimedFrames) session.setTiming(hfId, { start: 0 });
-        for (const change of changes) session.setTiming(change.hfId, change.timingUpdate);
+        for (const change of moves) session.setTiming(change.hfId, change.timingUpdate);
       },
       options,
       serializedBefore,

@@ -21,7 +21,9 @@ import {
   isNotImagePayload,
   isNotMediaPayload,
   NotMediaPayloadError,
+  isStreamingPlaylist,
   playlistLeavesItsFolder,
+  StreamingPlaylistError,
 } from "./notMediaPayload.js";
 
 function writeFixture(name: string, contents: string | Buffer): string {
@@ -308,6 +310,26 @@ describe("assertMediaPayload", () => {
 });
 
 describe("playlistLeavesItsFolder", () => {
+  it("includes the file a local list opens in the render reads", async () => {
+    const { assetReads } = await import("@hyperframes/parsers/asset-resolution");
+    const { fstatSync, statSync } = await import("node:fs");
+    const list = writeTree({
+      "clip.mp4": "ffconcat version 1.0\nfile inside.mp4\n",
+      "inside.mp4": "local bytes",
+    });
+    const file = statSync(join(dirname(list), "inside.mp4"), { bigint: true });
+    const seen = new Set<bigint>();
+    await assetReads.run(
+      {
+        ids: new Set(),
+        observe(input) {
+          if (typeof input === "number") seen.add(fstatSync(input, { bigint: true }).ino);
+        },
+      },
+      () => playlistLeavesItsFolder(list),
+    );
+    expect(seen.has(file.ino)).toBe(true);
+  });
   const hls = (...lines: string[]) =>
     ["#EXTM3U", "#EXT-X-TARGETDURATION:1", ...lines, "#EXT-X-ENDLIST"].join("\n");
   const concat = (entry: string) => `ffconcat version 1.0\nfile ${entry}\n`;
@@ -1218,5 +1240,60 @@ describe("playlistLeavesItsFolder refuses entries ffmpeg opens without joining t
       entry,
     );
     expect(await playlistLeavesItsFolder(nested)).toBe(true);
+  });
+});
+
+describe("isStreamingPlaylist", () => {
+  const WEB = "https://cdn.example.com";
+  const master = (...uris: string[]) =>
+    `#EXTM3U\n${uris.map((uri) => `#EXT-X-STREAM-INF:BANDWIDTH=1000\n${uri}\n`).join("")}`;
+  const media = (...uris: string[]) =>
+    `#EXTM3U\n#EXT-X-TARGETDURATION:1\n${uris.map((uri) => `#EXTINF:1,\n${uri}\n`).join("")}#EXT-X-ENDLIST\n`;
+  const webHeader = media(`${WEB}/1.m4s`).replace(
+    "#EXTINF",
+    `#EXT-X-MAP:URI="${WEB}/init.mp4"\n#EXTINF`,
+  );
+
+  it.each([
+    ["a playlist of web playlists", master(`${WEB}/low.m3u8?sig=a`, `${WEB}/high.m3u8`)],
+    ["web segments", media(`${WEB}/0.ts`, "HTTP://cdn.example.com/1.ts")],
+    ["web segments behind a web header", webHeader],
+    ["a byte order mark and blank lines first", `\uFEFF\r\n \n${media(`${WEB}/0.ts`)}`],
+  ])("refuses %s, whatever the file is called", async (_name, list) => {
+    for (const name of ["clip.m3u8", "clip.mp4", "clip"]) {
+      const file = writeFixture(name, list);
+      expect(await isStreamingPlaylist(file)).toBe(true);
+      expect(await playlistLeavesItsFolder(file)).toBe(false);
+      const refused = await assertMediaPayload(file, "v1").catch((error: unknown) => error);
+      expect(refused).toBeInstanceOf(StreamingPlaylistError);
+      expect(refused).toMatchObject({
+        code: "NOT_MEDIA_PAYLOAD",
+        owner: "user",
+        retryable: false,
+        elementFingerprints: [fingerprintElementId("v1")],
+      });
+      expect((refused as Error).message).toMatch(/streaming playlists.*Use a video or audio file/);
+      expect((refused as Error).message).not.toMatch(/clip|example/);
+    }
+  });
+
+  it.each([
+    ["local segments only", media("seg.ts")],
+    ["a web segment after a local one", media("seg.ts", `${WEB}/1.ts`)],
+    ["a local segment after a web one", media(`${WEB}/0.ts`, "seg.ts")],
+    ["one local playlist among web ones", master(`${WEB}/low.m3u8`, "seg.ts")],
+    ["no entries", "#EXTM3U\n"],
+  ])("keeps a playlist with %s", async (_name, list) => {
+    const file = withBeside(writeFixture("clip.m3u8", list), "seg.ts");
+    expect(await isStreamingPlaylist(file)).toBe(false);
+    await expect(assertMediaPayload(file, "v1")).resolves.toBeUndefined();
+  });
+
+  it("keeps an mp4, and reports a missing file as no playlist", async () => {
+    const mp4 = Buffer.from([0x00, 0x00, 0x00, 0x20, 0x66, 0x74, 0x79, 0x70, ...Array(24).fill(0)]);
+    const file = writeFixture("clip.mp4", mp4);
+    expect(await isStreamingPlaylist(file)).toBe(false);
+    await expect(assertMediaPayload(file, "v1")).resolves.toBeUndefined();
+    expect(await isStreamingPlaylist(`${file}.gone`)).toBe(false);
   });
 });

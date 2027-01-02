@@ -2,6 +2,8 @@ import { createHash, randomBytes } from "node:crypto";
 import { ensureHfIds } from "@hyperframes/parsers/hf-ids";
 import { readMediaOffsetSeconds } from "@hyperframes/parsers/media-duration";
 import { resolveRateSpec, sourceTimeAt } from "@hyperframes/core/speed-ramp";
+import { setClipAttribute } from "@hyperframes/core/composition-contract";
+import { updateAnchoredClips } from "@hyperframes/parsers/reference-resolver";
 import { MEDIA_LINK_ATTR as LINK_ATTR, relinkSplitHalves } from "@hyperframes/core/media-link";
 import { clipQueryRoot, retimeClipTweensInScript } from "@hyperframes/parsers/gsap-writer-acorn";
 import { mediaInputArgs } from "./mediaExtensions.js";
@@ -89,7 +91,7 @@ export function readFreezeSource(
   const { document } = parseSourceDocument(html);
   const el = findTargetElement(document, target);
   if (!el || el.tagName.toLowerCase() !== "video") return null;
-  const src = el.getAttribute("src");
+  const src = el.getAttribute("src")?.trim();
   const start = numberAttr(el, "data-start");
   const duration = numberAttr(el, "data-duration");
   if (!src || start === null || duration === null) return null;
@@ -119,17 +121,30 @@ function spans(el: Element, time: number): boolean {
   return time > start + EPSILON && time < start + duration - EPSILON;
 }
 
-function shiftTracks(document: Document, tracks: Set<number>, from: number, by: number): void {
+const compositionAround = (el: Element): Element | null =>
+  el.parentElement?.closest("[data-composition-id]") ?? null;
+
+function shiftTracks(
+  document: Document,
+  composition: Element | null,
+  tracks: Set<number>,
+  from: number,
+  by: number,
+): void {
   const moved: string[] = [];
-  for (const el of document.querySelectorAll("[data-start]")) {
-    if (el.hasAttribute("data-composition-id") || !tracks.has(trackOf(el))) continue;
+  const shifted: Element[] = [];
+  const clips = document.querySelectorAll("[data-start]");
+  for (const el of clips) {
+    if (compositionAround(el) !== composition || !tracks.has(trackOf(el))) continue;
     const start = numberAttr(el, "data-start");
     if (start === null || start < from - EPSILON) continue;
-    el.setAttribute("data-start", String(round3(start + by)));
+    setClipAttribute(el, "data-start", String(round3(start + by)));
+    shifted.push(el);
     const hfId = el.getAttribute("data-hf-id");
     if (el.id) moved.push(`#${el.id}`);
     else if (hfId) moved.push(`[data-hf-id="${hfId}"]`);
   }
+  updateAnchoredClips(document, shifted);
   shiftTweens(document, moved, by);
 }
 
@@ -157,7 +172,7 @@ function growRootToFit(document: Document): void {
     const duration = numberAttr(el, "data-duration");
     if (start !== null && duration !== null) end = Math.max(end, start + duration);
   }
-  if (end > rootDuration + EPSILON) root.setAttribute("data-duration", String(round3(end)));
+  if (end > rootDuration + EPSILON) setClipAttribute(root, "data-duration", String(round3(end)));
 }
 
 const COPIED_PICTURE_ATTRS = ["class", "style", "data-color-grading", "data-color-group"];
@@ -255,9 +270,9 @@ export function applyFreezeFrameToHtml(
 
   const { document, wrappedFragment } = parseSourceDocument(cut.html);
   relinkSplitHalves(document, cut.rightHalfIds);
-  shiftTracks(document, tracks, input.playhead, hold);
   const leftHalf = findTargetElement(document, input.target);
   if (!leftHalf?.parentElement) return null;
+  shiftTracks(document, compositionAround(leftHalf), tracks, input.playhead, hold);
   const freezeId = nextUniqueId(document, `${video.getAttribute("id") || "clip"}-freeze`);
   const still = buildStill(document, leftHalf, {
     id: freezeId,

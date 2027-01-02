@@ -8,6 +8,7 @@ import {
   type SourceEtag,
 } from "@hyperframes/engine";
 import { fromEmptyFolder } from "@hyperframes/parsers/ff-binaries";
+import { RenderInputs } from "./render/renderInputs.js";
 import { scratchOutputOf } from "./compileScratch.js";
 import { AssetMediaTypeMismatchError } from "./assetMediaType.js";
 import { compileForRender, type CompileForRenderOptions } from "./htmlCompiler.js";
@@ -114,9 +115,10 @@ async function runCompile(
   const controller = new AbortController();
   activeController = controller;
   try {
-    const compiled = await executeCompile(payload, controller.signal);
+    const reads = new RenderInputs();
+    const compiled = await reads.run(() => executeCompile(payload, controller.signal));
     const reusable = payload.reusable === true;
-    port.postMessage({ type: "result", compiled, reusable });
+    port.postMessage({ type: "result", compiled, reusable, inputFileIds: reads.ids });
     if (!reusable) port.unref();
   } catch (error) {
     port.postMessage({ type: "error", error: serializeError(error) });

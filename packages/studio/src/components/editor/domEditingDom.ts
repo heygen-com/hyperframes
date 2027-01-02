@@ -3,6 +3,7 @@
  * selector utilities, and composition source resolution.
  * No imports from other domEditing* modules — safe to import from anywhere.
  */
+import { capitalizeWords } from "@hyperframes/core/capitalize-words";
 import { getLogicalOpacity } from "@hyperframes/core/studio-preview-mark";
 import {
   buildStableSelector,
@@ -171,15 +172,26 @@ export function querySelectorAllSafely(doc: Document, selector: string): Element
 }
 
 function humanizeIdentifier(value: string): string {
-  return (
-    value
-      .replace(/\.html$/i, "")
-      .replace(/^compositions\//i, "")
-      .split("/")
-      .at(-1)
-      ?.replace(/[-_]+/g, " ")
-      .replace(/\b\w/g, (char) => char.toUpperCase()) ?? value
-  );
+  const name = value
+    .replace(/\.html$/i, "")
+    .replace(/^compositions\//i, "")
+    .split("/")
+    .at(-1);
+  return name === undefined ? value : capitalizeWords(name.replace(/[-_]+/g, " "));
+}
+
+const TEXT_LABEL_MAX_GRAPHEMES = 40;
+
+function truncateTextLabel(text: string): string {
+  if (text.length <= TEXT_LABEL_MAX_GRAPHEMES) return text;
+  let count = 0;
+  let cut = 0;
+  for (const { index } of new Intl.Segmenter().segment(text)) {
+    count += 1;
+    if (count === TEXT_LABEL_MAX_GRAPHEMES) cut = index;
+    if (count > TEXT_LABEL_MAX_GRAPHEMES) return `${text.slice(0, cut)}…`;
+  }
+  return text;
 }
 
 // ─── CSS selector building ────────────────────────────────────────────────────
@@ -209,7 +221,7 @@ export function buildElementLabel(el: HTMLElement): string {
   }
 
   const text = (el.textContent ?? "").trim().replace(/\s+/g, " ");
-  if (text) return text.length > 40 ? `${text.slice(0, 39)}…` : text;
+  if (text) return truncateTextLabel(text);
   return el.tagName.toLowerCase();
 }
 

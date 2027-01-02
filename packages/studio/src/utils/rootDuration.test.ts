@@ -61,6 +61,13 @@ describe("extendRootDurationInSource", () => {
   });
 });
 
+it("drops the old end when growing the root composition", () => {
+  const source = '<div data-composition-id="main" data-duration="10" data-end="10"></div>';
+  expect(patchRootCompositionDuration(source, "11")).toBe(
+    '<div data-composition-id="main" data-duration="11"></div>',
+  );
+});
+
 describe("readRootCompositionDuration", () => {
   it("reads the root duration regardless of attribute order or quote style", () => {
     expect(

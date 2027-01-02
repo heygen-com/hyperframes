@@ -360,6 +360,23 @@ describe("preview trouble", () => {
     expect([previewTrouble().driftEpisodes, previewTrouble().driftMaxMs]).toEqual([2, 900]);
   });
 
+  it("measures drift across either side of a native video loop", () => {
+    const loop = clip("video", "/broll.mp4", { loop: true, start: 3, duration: 20, end: 23 });
+    // The playhead and the element can cross the same boundary in either order.
+    play([loop], 12.99, 0, { driftBy: -9.98 });
+    play([loop], 13.01, 0, { driftBy: 9.98 });
+    expect(previewTrouble()).toMatchObject({ driftEpisodes: 0, driftMaxMs: 0 });
+
+    play([loop], 13.1, 0, { driftBy: 9.4 });
+    expect(previewTrouble()).toMatchObject({ driftEpisodes: 1, driftMaxMs: 600 });
+  });
+
+  it("keeps the full offset when playback must seek past a trimmed loop head", () => {
+    const loop = clip("video", "/broll.mp4", { loop: true, mediaStart: 2 });
+    play([loop], 7.99, 0, { driftBy: -9.98 });
+    expect(previewTrouble()).toMatchObject({ driftEpisodes: 1, driftMaxMs: 9980 });
+  });
+
   it("counts lighter copies failed, given up, or ready after their clip passed, by their file's size", () => {
     const talk = clip("video", "/talk.mp4");
     const broll = clip("video", "/broll.mp4", { start: 0, end: 2 });

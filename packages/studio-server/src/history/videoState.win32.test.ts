@@ -30,9 +30,10 @@ vi.mock("node:fs", async () => {
   const overrides = { readFileSync: look };
   return { ...fs, ...overrides, default: { ...fs, ...overrides } };
 });
-vi.mock("../helpers/safePath.js", async () => {
+vi.mock("../helpers/safePath.js", () => ({ realFilePath: (path: string) => path }));
+vi.mock("../helpers/projectDisk.js", async () => {
   const { win32 } = await vi.importActual<typeof import("node:path")>("node:path");
-  return { pinProjectRecord: win32.join, realFilePath: (path: string) => path };
+  return { pinProjectRecordOff: async (...parts: string[]) => win32.join(...parts) };
 });
 vi.mock("../helpers/projectSignature.js", () => ({
   listProjectFilesAsync: async () => [

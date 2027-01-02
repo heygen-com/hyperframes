@@ -2,7 +2,7 @@ import { HF_AUDIO_GROUP_TAG } from "@hyperframes/core/audio-groups";
 import { isAudioClip } from "@hyperframes/parsers/timeline-lanes";
 import type { TimelineElement } from "../player";
 
-const MUSIC_ID_RE = /\b(music|bgm|soundtrack|background[-_]?music)\b/i;
+const MUSIC_ID_RE = /(?<![a-z0-9])(music|bgm|soundtrack|background[-_]?music)(?![a-z0-9])/i;
 
 /**
  * Is this DOM node an audio clip, judged the way `isAudioTimelineElement`

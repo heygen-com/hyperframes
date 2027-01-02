@@ -3,6 +3,7 @@ import { duplicateAfterHistory } from "../utils/pendingHistory";
 import type { TimelineElement } from "../player";
 import { usePlayerStore } from "../player";
 import { toAuthoredStart } from "../player/store/timelineElement";
+import { setClipAttribute } from "@hyperframes/core/composition-contract";
 import type { DomEditSelection } from "../components/editor/domEditing";
 import {
   type ClipboardPayload,
@@ -213,7 +214,12 @@ export function pasteTimelineClips(
       const authored = Number(root.getAttribute("data-start"));
       if (root.hasAttribute("data-start") && Number.isFinite(authored)) authoredStart = authored;
       if (root.hasAttribute("data-start"))
-        root.setAttribute("data-start", formatTimelineAttributeNumber(newStart));
+        setClipAttribute(
+          root,
+          "data-start",
+          formatTimelineAttributeNumber(newStart),
+          () => clip.duration,
+        );
       if (root.hasAttribute("data-track-index"))
         root.setAttribute("data-track-index", String(newTrack));
     });

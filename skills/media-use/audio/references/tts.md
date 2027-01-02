@@ -107,6 +107,8 @@ node <SKILL_DIR>/audio/scripts/heygen-voice.mjs list --prefix "My"   # → [{"vo
 node <SKILL_DIR>/audio/scripts/heygen-voice.mjs delete <voice_id>
 ```
 
+Ask the person before `delete` and run it only after they say yes.
+
 `clone` waits up to 120 s for the clone to finish. `list` reads
 `GET /v3/voices?type=private`.
 

@@ -701,9 +701,15 @@ export function shiftAutomationAttr(
   }
 }
 
-/** True when the lane is a single value, i.e. worth setting once and not scheduling. */
-export function isConstantLane(lane: HfAutomationLane): boolean {
-  return lane.points.length <= 1 || lane.points.every((p) => p.v === lane.points[0]!.v);
+/** A ramp affects the clip as soon as its segment starts, even if the next point lies past the end. */
+export function isConstantLane(lane: HfAutomationLane, end = Infinity): boolean {
+  const { points } = lane;
+  for (let i = 1; i < points.length; i++) {
+    const left = points[i - 1]!;
+    if (left.t >= end) break;
+    if (points[i]!.v !== left.v) return false;
+  }
+  return true;
 }
 
 /**

@@ -174,7 +174,7 @@ export function lengthIsAuthored(media: Element): boolean {
   return (parseStrictFiniteTimingNumber(media.getAttribute("data-duration")) ?? 0) > 0;
 }
 
-const LONG_SOURCE_BYTES = 32 * 1024 * 1024;
+export const LONG_SOURCE_BYTES = 32 * 1024 * 1024;
 const sourceBytes = new Map<string, Promise<number | null>>();
 
 const knownBytes = new Map<string, number>();

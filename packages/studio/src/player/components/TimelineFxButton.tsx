@@ -24,6 +24,7 @@ import {
   useAuditionTransport,
   type AuditionSpan,
 } from "../../components/editor/useAuditionTransport.js";
+import { isImeComposing } from "../../utils/imeComposition";
 
 /**
  * Naming a group is the moment the whole feature is explained.
@@ -102,6 +103,7 @@ function GroupNameDialog({
       style={{ position: "fixed", ...groupDialogPosition(anchorRect) }}
       onPointerDown={(event) => event.stopPropagation()}
       onKeyDown={(event) => {
+        if (isImeComposing(event)) return;
         if (event.key === "Escape") {
           event.stopPropagation();
           onCancel();

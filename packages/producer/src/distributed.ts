@@ -118,6 +118,7 @@ export {
   type AssembleChunkPaths,
   type AssembleResult,
 } from "./services/distributed/assemble.js";
+export { blendedChunksOf } from "./services/distributed/chunkLayeredCapture.js";
 export { MixedCaptureModesError } from "./services/render/perfSummary.js";
 export { muxChunkWithAudio } from "./services/distributed/chunkAudio.js";
 export {

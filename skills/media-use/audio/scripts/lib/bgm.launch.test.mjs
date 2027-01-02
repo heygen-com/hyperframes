@@ -96,9 +96,14 @@ function alive(pid) {
 /** Runs one music job to its end in a project whose track name holds what `plant` puts there, then wait-bgm. */
 async function runJob(t, provider, plant) {
   const dir = mkdtempSync(join(tmpdir(), "hf-bgm-launch-"));
-  const kept = { ...process.env };
+  const names = ["PYTHONPATH", "GEMINI_API_KEY", "GOOGLE_API_KEY"];
+  const kept = names.map((name) => [name, process.env[name]]);
   t.after(() => {
-    process.env = kept;
+    // Replacing the native environment leaves child processes on the previous job's Python path.
+    for (const [name, value] of kept) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
     rmSync(dir, { recursive: true, force: true });
   });
   const modules = join(dir, ".stand-ins");

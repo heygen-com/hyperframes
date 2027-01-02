@@ -14,7 +14,8 @@ import { compareFiles, unchangedFile } from "@hyperframes/core/file-id";
 import { replaceFileAtomically } from "@hyperframes/core/atomic-file";
 import { isStudioPrivatePath } from "@hyperframes/core/safe-path";
 import { fileContentVersion, hashOfVersion, onFileOverwritten } from "../helpers/fileVersion.js";
-import { isWritableInProject, realFilePath } from "../helpers/safePath.js";
+import { nearestRealPathOff } from "../helpers/projectDisk.js";
+import { isWritableInProject } from "../helpers/safePath.js";
 import {
   STUDIO_SIGNATURE_MANIFEST_PATHS,
   affectsProjectSignature,
@@ -57,7 +58,7 @@ import {
   type FolderIdentity,
 } from "./historyId.js";
 import { takeHistoryOwnership } from "./ownerLock.js";
-import { isMissingFolder, planStep, putBack, standingAt, writeStep } from "./stepWriter.js";
+import { isMissingFolder, planStep, putBack, standingOff, writeStep } from "./stepWriter.js";
 import { namedUndoRefusal, namedUndoRefusalOf, type NamedUndoResult } from "./namedUndo.js";
 import { DriveTimes, type ProvenStat } from "./driveTimes.js";
 import { RACY_MS, TrackedFiles, fileTimeOf, statOf, type Tracked } from "./trackedFiles.js";
@@ -525,19 +526,21 @@ interface OpenedFolder {
   foldsCase: boolean;
   recorded: boolean;
   mount: string | undefined;
+  realDir: string;
 }
 
 async function readOpenedFolder(dir: string, home: string): Promise<OpenedFolder> {
-  const [folder, id, foldsCase] = await Promise.all([
+  const [folder, id, foldsCase, realDir] = await Promise.all([
     statOffThread(dir),
     readIdOffThread(dir),
     ignoresCase(dir),
+    nearestRealPathOff(dir),
   ]);
   const [recorded, mount] =
     folder !== undefined
       ? await Promise.all([isRecordedFolder(home, folder), mountPointOffThread(dir, folder)])
       : [false, undefined];
-  return { folder, id, foldsCase, recorded, mount };
+  return { folder, id, foldsCase, recorded, mount, realDir };
 }
 
 const blocks = (removed: string, added: string) =>
@@ -569,7 +572,7 @@ function chainBackFrom(
   return chain;
 }
 
-const SEEN_PER_PATH = 32;
+const SEEN_PER_PATH = 4096;
 
 /** Per path, the latest hashes the server itself found or replaced there; a claim's word counts only for these. */
 class SeenVersions extends Map<string, Set<string>> {
@@ -583,6 +586,9 @@ class SeenVersions extends Map<string, Set<string>> {
   }
   sawAt(path: string, hash: string | undefined): string | undefined {
     return hash && this.get(path)?.has(hash) ? hash : undefined;
+  }
+  mayHaveForgotten(path: string): boolean {
+    return (this.get(path)?.size ?? 0) >= SEEN_PER_PATH;
   }
 }
 
@@ -613,6 +619,7 @@ class Engine {
   readonly dir: string;
   readonly driveTimes: DriveTimes;
   readonly foldsCase: boolean;
+  readonly realDir: string;
   readonly folder: FolderIdentity & { dev: number; mount?: string };
   folderNow: "here" | "gone" | "replaced" = "here";
   readonly home: string;
@@ -648,6 +655,8 @@ class Engine {
   /** Per path and hash an API write left, the hash of the bytes it replaced, until walked or written past. */
   overwritten = new Map<string, Map<string, string>>();
   stopHearing: (() => void) | undefined;
+  savesWhileOpening: Promise<unknown> | undefined = Promise.resolve();
+  firstReplaced = new Map<string, string>();
   writeToken: string | undefined;
   quietTimer: NodeJS.Timeout | undefined;
   maxTimer: NodeJS.Timeout | undefined;
@@ -718,12 +727,13 @@ class Engine {
     readonly options: ProjectHistoryOptions,
     readonly projectId: string,
     readonly blobs: BlobStore,
-    { folder, id, foldsCase, recorded, mount }: OpenedFolder,
+    { folder, id, foldsCase, recorded, mount, realDir }: OpenedFolder,
   ) {
     this.dir = resolve(options.projectDir);
     this.driveTimes = new DriveTimes(this.dir);
     this.home = join(options.historyRoot, projectId);
     this.foldsCase = foldsCase;
+    this.realDir = realDir;
     // Read after the ownership wait, so a folder swapped for a copy meanwhile is refused.
     if (!folder || id !== projectId || !recorded) throw this.replaced();
     this.folder = { dev: folder.dev, ino: folder.ino, birthtimeMs: folder.birthtimeMs, mount };
@@ -920,10 +930,8 @@ class Engine {
     await this.blobs.drop(uncopiedOnlyHashes(this.log, (hash) => this.blobs.size(hash)));
   }
 
-  realDir = "";
   hearWrites(): void {
-    const realDir = realFilePath(this.dir);
-    this.realDir = realDir;
+    const { realDir } = this;
     this.stopHearing = onFileOverwritten((absPath, version, bytes, sentToken) => {
       const after = hashOfVersion(version);
       if (!after || !affectsProjectSignature(realDir, absPath)) return;
@@ -941,11 +949,43 @@ class Engine {
       );
       if (this.adopting.has(path))
         this.heardBeforeCopy.set(path, (this.heardBeforeCopy.get(path) ?? new Set()).add(replaced));
-      this.queue(async () => {
-        if (!this.blobs.has(replaced) && !isUncopied(path, bytes.length))
-          await this.storeBytes(bytes);
-      }).catch((error) => this.options.onError?.(error));
+      this.keepReplaced(path, replaced, bytes);
     });
+  }
+
+  keepReplaced(path: string, hash: string, bytes: string | Uint8Array): void {
+    if (this.savesWhileOpening && !this.firstReplaced.has(path)) this.firstReplaced.set(path, hash);
+    const store = async () => {
+      if (!this.blobs.has(hash) && !isUncopied(path, bytes.length)) await this.storeBytes(bytes);
+    };
+    const stored = this.savesWhileOpening?.then(store) ?? this.queue(store);
+    const reported = stored.catch((error) => this.options.onError?.(error));
+    if (this.savesWhileOpening) this.savesWhileOpening = Promise.allSettled([reported]);
+  }
+
+  /** While opening, files a file as it stood before the saves its read came after, which stay to be claimed. */
+  async trackBeforeSaves(
+    path: string,
+    read: Exclude<Copied, string>,
+    known?: string | null,
+  ): Promise<string> {
+    const replaced = this.firstReplaced.get(path);
+    if (!this.savesWhileOpening || !replaced) return read.hash;
+    if (!read.heardAtRead?.size && !this.overwritten.get(path)?.has(read.hash)) return read.hash;
+    await this.savesWhileOpening;
+    if (replaced !== known && !this.blobs.has(replaced)) return read.hash;
+    this.tracked.set(path, { hash: replaced, stat: "" });
+    this.namedSinceLastSweep.add(path);
+    this.sweepIn(0);
+    return replaced;
+  }
+
+  async abandon(): Promise<void> {
+    this.closed = true;
+    this.closing = Promise.resolve();
+    this.stopHearing?.();
+    clearTimeout(this.notedTimer ?? undefined);
+    await Promise.allSettled([this.savesWhileOpening, this.tail]);
   }
 
   async storeBytes(bytes: string | Uint8Array): Promise<void> {
@@ -1017,7 +1057,7 @@ class Engine {
     // Nothing names these copies until the log below is written, so one look at the end covers the whole copy.
     if ((await this.folderAnswer()) !== "here") throw this.replaced();
     const owed: ListedFile[] = [];
-    copied.forEach((file, i) => {
+    for (const [i, file] of copied.entries()) {
       const result = hashes[i]!;
       if (result.status === "rejected") throw result.reason;
       if (result.value === "changing") {
@@ -1025,10 +1065,11 @@ class Engine {
         late.set(file.path, copies[i]!.work);
       } else if (result.value !== "gone") {
         this.tracked.set(file.path, { hash: result.value.hash, stat: this.statKey(file, sweptAt) });
+        await this.trackBeforeSaves(file.path, result.value);
         this.heardBeforeCopy.delete(file.path);
         result.value.release?.();
       }
-    });
+    }
     this.log.baseline = this.manifest();
     this.log.keepsLedger = true;
     this.persistLog();
@@ -1410,6 +1451,7 @@ class Engine {
           return "changing";
         this.adopting.delete(file.path);
         this.heardBeforeCopy.delete(file.path);
+        this.firstReplaced.delete(file.path);
         this.wentAhead.delete(file.path);
         this.oweAdoptionSave();
         if (!this.adopting.size) this.saveAdoption(true);
@@ -1480,7 +1522,8 @@ class Engine {
       new Set(),
       heard,
     );
-    return found && this.blobs.has(found) ? found : hash;
+    const start = (heard.size && this.firstReplaced.get(path)) || found;
+    return start && this.blobs.has(start) ? start : hash;
   }
 
   manifest(): Manifest {
@@ -1568,10 +1611,12 @@ class Engine {
     const present = new Set(seen.map((file) => file.path));
     const inScope = scope && this.goneIfUnlisted(scope, seen);
     const gone = (path: string) => !present.has(path) && (!inScope || inScope(path));
-    const removed = [...this.tracked.keys()].filter(gone).map((path) => {
-      const standing = standingAt(this.dir, path);
-      return { fileTime: standing ? fileTimeOf(standing.stat) : undefined, path, file: null };
-    });
+    const removed = await Promise.all(
+      [...this.tracked.keys()].filter(gone).map(async (path) => {
+        const standing = await standingOff(this.dir, path);
+        return { fileTime: standing ? fileTimeOf(standing) : undefined, path, file: null };
+      }),
+    );
     // A file in the way of a removal (a/b over file a, or the reverse) appeared no earlier than that removal.
     const appearedAt = (file: (typeof seen)[number]): number | undefined => {
       const blocked = removed
@@ -1728,9 +1773,10 @@ class Engine {
     const copied = await this.storeIfPresent(path, false, whileWriting);
     if (copied === "changing") this.noteChangingMedia(file);
     if (typeof copied === "string" || (await this.folderAnswer()) !== "here") return false;
-    const { hash, read, settled } = copied;
-    this.trackRead(path, hash, stat, read, settled);
-    this.forgetWritesBefore(path, hash, heard);
+    const { read, settled } = copied;
+    this.trackRead(path, copied.hash, stat, read, settled);
+    const hash = await this.trackBeforeSaves(path, copied, known.hash);
+    this.forgetWritesBefore(path, copied.hash, heard);
     if (known.hash !== hash) await this.record(path, known.hash, hash, when);
     else this.predatesWindow.delete(path);
     return known.hash !== hash || known.stat !== stat || known.read !== read;
@@ -1989,19 +2035,15 @@ class Engine {
     overwrote: Readonly<Record<string, string>>,
   ): Promise<HistoryFileChange[]> {
     const wanted = new Set(paths.map((path) => this.logPath(path)).filter(this.studioWouldWrite));
-    const at = new Map(
-      Object.entries(overwrote).map(([path, version]) => {
-        const logPath = this.logPath(path);
-        return [logPath, this.seen.sawAt(logPath, hashOfVersion(version))];
-      }),
-    );
+    const named = this.versionsNamed(overwrote);
+    const at = new Map([...named].map(([path, hash]) => [path, this.seen.sawAt(path, hash)]));
     const groups = this.outside ? [this.outside, ...this.windows] : this.windows;
     const hits = groups.flatMap((group) =>
       [...group.changes.values()]
         .filter((change) => {
           if (!wanted.has(change.path)) return false;
           if (group === this.outside || !sameWho(group.who, who)) return true;
-          return who.kind === "person" && at.get(change.path) === change.before;
+          return who.kind === "person" && named.get(change.path) === change.before;
         })
         .map((change) => ({ group, change })),
     );
@@ -2012,7 +2054,13 @@ class Engine {
       cuts.push(this.overwrittenBy(change, told, walked[i]!) ?? told);
     }
     hits.forEach(({ change }, i) => this.forgetOverwritten(change.path, walked[i]!));
-    return hits.flatMap(({ group, change }, i) => this.cutOut(group, change, cuts[i]) ?? []);
+    const cutIsLost = ({ path, before }: HistoryFileChange, cut: string | undefined) => {
+      const start = named.get(path);
+      return !cut && !!start && start !== before && this.seen.mayHaveForgotten(path);
+    };
+    return hits.flatMap(({ group, change }, i) =>
+      cutIsLost(change, cuts[i]) ? [] : (this.cutOut(group, change, cuts[i]) ?? []),
+    );
   }
 
   /** Walks the server's writes back from `change.after` to the stored bytes they replaced. */
@@ -2317,7 +2365,10 @@ class Engine {
   }
 
   async commitQuietly(): Promise<void> {
-    if (!this.step) return this.commitOutside();
+    if (!this.step) {
+      await this.commitOutside();
+      return this.forgetSeenIfIdle();
+    }
     await this.commitOutsideBefore();
     const left = [...(this.outside?.changes.values() ?? [])];
     clearTimeout(this.quietTimer);
@@ -2482,7 +2533,7 @@ class Engine {
 
   /** `path` relative to the project ("" for the folder), as its own path or its real one names it; null outside. */
   projectPathOf(path: string): string | null {
-    for (const root of [this.dir, this.realDir].filter(Boolean)) {
+    for (const root of [this.dir, this.realDir]) {
       const inside = relative(root, resolve(root, path));
       if (!inside.startsWith("..") && !isAbsolute(inside)) return inside.split(sep).join("/");
     }
@@ -2632,7 +2683,14 @@ class Engine {
 
   async sweepAndEnd(window: Group, foundBy?: number): Promise<HistoryEntry | null> {
     await this.sweep(new Set(), foundBy);
-    return this.endWindow(window);
+    const entry = await this.endWindow(window);
+    this.forgetSeenIfIdle();
+    return entry;
+  }
+
+  forgetSeenIfIdle(): void {
+    const open = this.windows.length || this.outside || this.claimed || this.step;
+    if (!open && !this.overwritten.size) this.seen.clear();
   }
 
   leaveToStep(window: Group): void {
@@ -3151,6 +3209,7 @@ export async function openProjectHistory(options: ProjectHistoryOptions): Promis
   const stopReporting = () => {
     report = undefined;
   };
+  let engine: Engine | undefined;
   const release = await takeHistoryOwnership(
     join(options.historyRoot, projectId),
     options.ownerWaitMs ?? 5000,
@@ -3167,23 +3226,28 @@ export async function openProjectHistory(options: ProjectHistoryOptions): Promis
       resolve(options.projectDir),
       join(options.historyRoot, projectId),
     );
-    const engine = new Engine({ ...options, closedWindow }, projectId, blobs, opened);
-    await engine.queue(async () => {
-      await engine.start();
-      engine.throwRefused();
-      engine.hearWrites();
+    const opening = new Engine({ ...options, closedWindow }, projectId, blobs, opened);
+    engine = opening;
+    await opening.queue(async () => {
+      opening.hearWrites();
+      await opening.start();
+      opening.throwRefused();
+      let stored: typeof opening.savesWhileOpening;
+      while (stored !== opening.savesWhileOpening) await (stored = opening.savesWhileOpening);
+      opening.savesWhileOpening = undefined;
     });
-    const endPrune = pruneGoneProjectHistoriesDaily(options.historyRoot, engine.now(), {
+    const endPrune = pruneGoneProjectHistoriesDaily(options.historyRoot, opening.now(), {
       onError: options.onError,
       budgetMs: options.pruneGoneProjectsBudgetMs,
     });
-    const api = engine.api();
+    const api = opening.api();
     return {
       ...api,
       close: () => api.close().finally(stopReporting).finally(endPrune).finally(release),
     };
   } catch (error) {
     stopReporting();
+    await engine?.abandon();
     await release();
     throw error;
   }

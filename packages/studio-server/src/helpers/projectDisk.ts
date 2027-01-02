@@ -6,7 +6,7 @@ import {
   resolveExistingWithinProjectOff,
 } from "@hyperframes/core/safe-path";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
-import { isPrivateProjectPath } from "./safePath.js";
+import { isPrivateProjectPath, pinnedAt } from "./safePath.js";
 
 export { isSafePathOff };
 
@@ -29,6 +29,21 @@ export async function realFilePathOff(filePath: string): Promise<string> {
     const dir = dirname(filePath);
     return dir === filePath ? filePath : join(await realFilePathOff(dir), basename(filePath));
   }
+}
+
+export const nearestRealPathOff = (filePath: string): Promise<string> =>
+  realpathOff(filePath).catch(async () => {
+    const dir = dirname(filePath);
+    return dir === filePath ? filePath : join(await nearestRealPathOff(dir), basename(filePath));
+  });
+
+export async function pinProjectRecordOff(
+  base: string,
+  relativePath: string,
+): Promise<string | null> {
+  const checked = resolve(base, relativePath);
+  if (!(await isSafePathOff(base, checked))) return null;
+  return pinnedAt(base, await nearestRealPathOff(base), await nearestRealPathOff(checked));
 }
 
 export async function isPrivateProjectFileOff(

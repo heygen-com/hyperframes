@@ -1,3 +1,4 @@
+import { recordExport } from "@hyperframes/core/projects";
 /**
  * Unit tests for `services/distributed/assemble.ts`.
  *
@@ -41,13 +42,14 @@ import {
 } from "@hyperframes/engine";
 import * as audioPadTrim from "../render/audioPadTrim.js";
 import { padOrTrimAudioToVideoFrameCount } from "../render/audioPadTrim.js";
-import type { ChunkSliceJson } from "../render/stages/freezePlan.js";
+import { recomputePlanHashFromPlanDir, type ChunkSliceJson } from "../render/stages/freezePlan.js";
 import {
   assemble,
   assertChunksShareCaptureMode,
   cfrEncodeArgs,
   cfrRateControlArgs,
 } from "./assemble.js";
+import { createPlanV2FromExecutionPlan } from "./planV2.js";
 import { assembleV2 } from "./planV2Execution.js";
 import { MixedCaptureModesError } from "../render/perfSummary.js";
 import type { DistributedFormat } from "./shared.js";
@@ -417,21 +419,74 @@ describe("assemble()", () => {
     ).rejects.toThrow("render cancelled");
   });
 
-  it("refuses mixed chunk modes through the v2 entry point before it reads the plan", async () => {
+  it.each([
+    ["captured", { chunkCaptureModes: ["beginframe", "beginframe", "screenshot"] }],
+    [
+      "launched",
+      {
+        chunkCaptureModes: ["drawelement", "drawelement", "drawelement"],
+        chunkLaunchModes: ["beginframe", "beginframe", "screenshot"],
+      },
+    ],
+  ])("refuses chunks %s in different modes through the v2 entry point", async (_label, options) => {
+    const planDir = blendingPlanDir([]);
+    mkdirSync(join(planDir, "compiled"));
+    writeFileSync(join(planDir, "compiled", "index.html"), "<html></html>");
+    const planJson = JSON.parse(readFileSync(join(planDir, "plan.json"), "utf-8"));
+    Object.assign(planJson, { chunkCount: 3, ffmpegVersion: "6.0", producerVersion: "test" });
+    planJson.fontSnapshotSha = "font-snapshot-test";
+    writeFileSync(join(planDir, "plan.json"), JSON.stringify(planJson));
+    planJson.planHash = recomputePlanHashFromPlanDir(planDir);
+    writeFileSync(join(planDir, "plan.json"), JSON.stringify(planJson));
+    const root = mkdtempSync(join(runRoot, "v2-"));
+    createPlanV2FromExecutionPlan(planDir, join(root, "v2"));
     await expect(
-      assembleV2(join(runRoot, "no-plan-here"), ["a.mp4", "b.mp4"], join(runRoot, "never.mp4"), {
-        chunkCaptureModes: ["beginframe", "screenshot"],
-      }),
+      assembleV2(join(root, "v2"), ["a.mp4", "b.mp4", "c.mp4"], join(root, "never.mp4"), options),
     ).rejects.toMatchObject({ name: "MixedCaptureModesError" });
   });
 
-  it("refuses chunks launched in different modes through the v2 entry point before it reads the plan", async () => {
-    await expect(
-      assembleV2(join(runRoot, "no-plan-here"), ["a.mp4", "b.mp4"], join(runRoot, "never.mp4"), {
-        chunkCaptureModes: ["drawelement", "drawelement"],
-        chunkLaunchModes: ["beginframe", "screenshot"],
+  const threeChunks = [0, 1, 2].map((index) => ({
+    index,
+    startFrame: index * 5,
+    endFrame: index * 5 + 5,
+  }));
+  // The transition runs over frames 6 to 8, inside chunk 1.
+  const blendingPlanDir = (transitionFrames = [{ startFrame: 6, endFrame: 8 }]) => {
+    const planDir = buildPlanDir("mp4", threeChunks, 15, false);
+    writeFileSync(
+      join(planDir, "meta", "encoder.json"),
+      JSON.stringify({
+        encoder: "libx264-software",
+        useLayeredHdrComposite: true,
+        transitionFrames,
       }),
-    ).rejects.toMatchObject({ name: "MixedCaptureModesError" });
+    );
+    return planDir;
+  };
+
+  it.skipIf(NO_FFMPEG)(
+    "joins a chunk that blends a shader transition with chunks captured in another mode",
+    async () => {
+      const planDir = blendingPlanDir();
+      const paths = threeChunks.map(({ index }) => join(planDir, `chunk-${index}.mp4`));
+      for (const path of paths) makeMp4Chunk(path, 5);
+      const modes = ["beginframe", "screenshot", "beginframe"];
+      const result = await assemble(planDir, paths, null, join(planDir, "out.mp4"), {
+        chunkCaptureModes: modes,
+        chunkLaunchModes: modes,
+      });
+      expect(result.framesEncoded).toBe(15);
+    },
+    TIMEOUT_MS,
+  );
+
+  it("still refuses two chunks without a transition that ran in different modes", async () => {
+    const planDir = blendingPlanDir();
+    await expect(
+      assemble(planDir, ["a.mp4", "b.mp4", "c.mp4"], null, join(planDir, "never.mp4"), {
+        chunkCaptureModes: ["beginframe", "screenshot", "screenshot"],
+      }),
+    ).rejects.toThrow(MixedCaptureModesError);
   });
 
   it("reports a cancel that came first, not the chunks' mixed modes", async () => {
@@ -451,25 +506,25 @@ describe("assemble()", () => {
     ).rejects.toThrow("render cancelled");
   });
 
-  it("refuses a mode list shorter than its chunks before it reads anything", async () => {
+  it("refuses a mode list shorter than its chunks before it reads a chunk", async () => {
     await expect(
       assemble(
-        join(runRoot, "no-plan-here"),
-        ["a.mp4", "b.mp4"],
+        buildPlanDir("mp4", threeChunks, 15, false),
+        ["a.mp4", "b.mp4", "c.mp4"],
         null,
         join(runRoot, "never.mp4"),
         {
           chunkCaptureModes: ["beginframe"],
         },
       ),
-    ).rejects.toThrow(/1 mode\(s\) for 2 chunks/);
+    ).rejects.toThrow(/1 mode\(s\) for 3 chunks/);
   });
 
-  it("refuses chunks captured in different modes before it reads anything", async () => {
-    const missingPlanDir = join(runRoot, "no-plan-here");
+  it("refuses chunks captured in different modes before it reads a chunk", async () => {
+    const planDir = buildPlanDir("mp4", threeChunks, 15, false);
     await expect(
-      assemble(missingPlanDir, ["a.mp4", "b.mp4"], null, join(runRoot, "never.mp4"), {
-        chunkCaptureModes: ["beginframe", "screenshot"],
+      assemble(planDir, ["a.mp4", "b.mp4", "c.mp4"], null, join(runRoot, "never.mp4"), {
+        chunkCaptureModes: ["beginframe", "beginframe", "screenshot"],
       }),
     ).rejects.toThrow(MixedCaptureModesError);
   });
@@ -1212,6 +1267,104 @@ describe("assemble()", () => {
     TIMEOUT_MS,
   );
 
+  it.skipIf(NO_FFMPEG)(
+    "keeps a video chunk when it is also the final output",
+    async () => {
+      const dir = buildPlanDir("mp4", [{ index: 0, startFrame: 0, endFrame: 5 }], 5, false);
+      const chunk = join(dir, "chunk.mp4");
+      makeMp4Chunk(chunk, 5);
+      const original = readFileSync(chunk);
+      await expect(assemble(dir, [chunk], null, chunk)).rejects.toThrow(/input/);
+      expect(readFileSync(chunk)).toEqual(original);
+    },
+    TIMEOUT_MS,
+  );
+
+  function previousSequence() {
+    const dir = buildPlanDir("png-sequence", [{ index: 0, startFrame: 0, endFrame: 1 }], 1, false);
+    const chunk = join(dir, "chunk");
+    const output = join(dir, "frames");
+    mkdirSync(chunk);
+    mkdirSync(output);
+    writeFileSync(join(chunk, "frame_000000.png"), "new");
+    writeFileSync(join(output, "frame_000001.png"), "old");
+    writeFileSync(join(output, "frame_000002.png"), "old tail");
+    recordExport(output, "png-sequence");
+    return { dir, chunk, output };
+  }
+
+  it("refuses an assembled sequence with unrelated files", async () => {
+    const { chunk, output, dir } = previousSequence();
+    writeFileSync(join(output, "notes.txt"), "keep");
+    await expect(assemble(dir, [chunk], null, output)).rejects.toThrow(/output folder/);
+    expect(readFileSync(join(output, "notes.txt"), "utf8")).toBe("keep");
+    expect(readFileSync(join(output, "frame_000001.png"), "utf8")).toBe("old");
+  });
+
+  it("refuses to publish an assembled sequence onto a source chunk", async () => {
+    const { output, dir } = previousSequence();
+    await expect(assemble(dir, [output], null, output)).rejects.toThrow(/input/);
+    expect(readFileSync(join(output, "frame_000001.png"), "utf8")).toBe("old");
+  });
+
+  it("replaces a recorded assembled sequence", async () => {
+    const { chunk, output, dir } = previousSequence();
+    const result = await assemble(dir, [chunk], null, output);
+    expect(readFileSync(join(output, "frame_000001.png"), "utf8")).toBe("new");
+    expect(existsSync(join(output, "frame_000002.png"))).toBe(false);
+    expect(result.fileSize).toBe(3);
+    expect(result.outputPath).toBe(output);
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "keeps assembled frames private on first export and replacement",
+    async () => {
+      const { dir, chunk, output } = previousSequence();
+      const fresh = join(dir, "new");
+      for (const destination of [fresh, output]) {
+        await assemble(dir, [chunk], null, destination);
+        expect(statSync(destination).mode & 0o077).toBe(0);
+      }
+    },
+  );
+
+  it("restores the assembled sequence if promotion fails", async () => {
+    const { chunk, output, dir } = previousSequence();
+    const rename = engine.renameWithRetry;
+    const failure = spyOn(engine, "renameWithRetry").mockImplementation((from, to, options) => {
+      if (from.endsWith("output")) throw new Error("promotion failed");
+      rename(from, to, options);
+    });
+    try {
+      await expect(assemble(dir, [chunk], null, output)).rejects.toThrow("promotion failed");
+      expect(readFileSync(join(output, "frame_000001.png"), "utf8")).toBe("old");
+      expect(readFileSync(join(output, "frame_000002.png"), "utf8")).toBe("old tail");
+    } finally {
+      failure.mockRestore();
+    }
+  });
+
+  it("preserves the previous sequence on missing requested audio", async () => {
+    const { chunk, output, dir } = previousSequence();
+    await expect(assemble(dir, [chunk], join(dir, "missing.m4a"), output)).rejects.toThrow();
+    expect(readFileSync(join(output, "frame_000001.png"), "utf8")).toBe("old");
+  });
+
+  it.skipIf(NO_FFMPEG)(
+    "preserves the previous MP4 on missing requested audio",
+    async () => {
+      const dir = buildPlanDir("mp4", [{ index: 0, startFrame: 0, endFrame: 5 }], 5, true);
+      const chunk = join(dir, "chunk.mp4");
+      const output = join(dir, "output.mp4");
+      makeMp4Chunk(chunk, 5);
+      writeFileSync(output, "previous");
+      await expect(assemble(dir, [chunk], join(dir, "missing.m4a"), output)).rejects.toThrow();
+      expect(readFileSync(output, "utf8")).toBe("previous");
+      expect((await assemble(dir, [chunk], null, output)).framesEncoded).toBe(5);
+    },
+    TIMEOUT_MS,
+  );
+
   it("a png-sequence join cancelled after it starts publishes nothing and keeps the earlier output", async () => {
     const planDir = buildPlanDir(
       "png-sequence",
@@ -1227,6 +1380,7 @@ describe("assemble()", () => {
     const outputPath = join(outputDir, "merged");
     mkdirSync(outputPath);
     writeFileSync(join(outputPath, "frame_000001.png"), "finished render");
+    recordExport(outputPath, "png-sequence");
     const controller = new AbortController();
     // The cancel lands the moment the join has made its staging folder.
     const realStaging = atomicFile.createStagingDir;
@@ -1241,7 +1395,10 @@ describe("assemble()", () => {
       ).rejects.toThrow("render cancelled");
       expect(staging).toHaveBeenCalled();
       expect(readdirSync(outputDir)).toEqual(["merged"]);
-      expect(readdirSync(outputPath)).toEqual(["frame_000001.png"]);
+      expect(readdirSync(outputPath).sort()).toEqual([
+        ".hyperframes-export.json",
+        "frame_000001.png",
+      ]);
       expect(readFileSync(join(outputPath, "frame_000001.png"), "utf8")).toBe("finished render");
     } finally {
       staging.mockRestore();
@@ -1293,6 +1450,7 @@ describe("assemble()", () => {
         expect(result.framesEncoded).toBe(7);
         const merged = readdirSync(outputPath).sort();
         expect(merged).toEqual([
+          ".hyperframes-export.json",
           "frame_000001.png",
           "frame_000002.png",
           "frame_000003.png",

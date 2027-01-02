@@ -57,14 +57,18 @@ async function seedProjectTar(gcs: FakeGcs, uri: string): Promise<void> {
   gcs.seedFromFile(uri, tarPath);
 }
 
-function makeMinimalV1PlanDir(dir: string, withAudio: boolean): void {
+function makeMinimalV1PlanDir(
+  dir: string,
+  withAudio: boolean,
+  { chunkCount = 1, encoder = {} }: { chunkCount?: number; encoder?: object } = {},
+): void {
   mkdirSync(join(dir, "meta"), { recursive: true });
   mkdirSync(join(dir, "compiled"), { recursive: true });
   writeFileSync(join(dir, "compiled", "index.html"), "<html>gcp v2 fixture</html>");
   const planJson = {
     planHash: "a".repeat(64),
-    chunkCount: 1,
-    totalFrames: 30,
+    chunkCount,
+    totalFrames: 30 * chunkCount,
     dimensions: { fpsNum: 30, fpsDen: 1, width: 640, height: 360, format: "mp4" },
     ffmpegVersion: "6.0",
     producerVersion: "test",
@@ -73,9 +77,15 @@ function makeMinimalV1PlanDir(dir: string, withAudio: boolean): void {
   writeFileSync(join(dir, "plan.json"), JSON.stringify(planJson));
   writeFileSync(
     join(dir, "meta", "chunks.json"),
-    JSON.stringify([{ index: 0, startFrame: 0, endFrame: 30 }]),
+    JSON.stringify(
+      Array.from({ length: chunkCount }, (_, index) => ({
+        index,
+        startFrame: index * 30,
+        endFrame: (index + 1) * 30,
+      })),
+    ),
   );
-  writeFileSync(join(dir, "meta", "encoder.json"), "{}");
+  writeFileSync(join(dir, "meta", "encoder.json"), JSON.stringify(encoder));
   if (withAudio) writeFileSync(join(dir, "audio.m4a"), "AAC");
   planJson.planHash = recomputePlanHashFromPlanDir(dir);
   writeFileSync(join(dir, "plan.json"), JSON.stringify(planJson));
@@ -979,36 +989,89 @@ describe("createApp HTTP mapping", () => {
     expect(await res.json()).toMatchObject({ error: "PLAN_PROTOCOL_UNSUPPORTED" });
   });
 
-  it.each([
-    ["captured in different modes", ["beginframe", "screenshot"], [undefined, undefined]],
-    ["launched in different modes", ["drawelement", "drawelement"], ["beginframe", "screenshot"]],
-  ] as const)("refuses, without retry, to assemble chunks %s", async (_label, modes, launches) => {
+  async function assembleTwoChunks(
+    encoder: object,
+    modes: readonly string[],
+    launches: readonly (string | undefined)[],
+  ) {
     const gcs = new FakeGcs();
-    const res = await createApp(depsWith(gcs)).request("/", {
+    await seedProjectTar(gcs, "gs://b/sites/modes/project.tar.gz");
+    const root = mkTmp("hf-chunk-modes-");
+    const deps = depsWith(gcs, {
+      planV2WithPublisher: async (
+        _dir: string,
+        _config: unknown,
+        publisher: PlanV2ArtifactPublisher,
+      ) => {
+        makeMinimalV1PlanDir(join(root, "v1"), false, { chunkCount: 2, encoder });
+        return publishPlanV2FromExecutionPlan(join(root, "v1"), publisher);
+      },
+      assemble: async (_plan: string, _chunks: string[], _audio: string | null, output: string) => {
+        writeFileSync(output, "joined");
+        return { framesEncoded: 60, fileSize: 6 };
+      },
+    } as unknown as Partial<NonNullable<HandlerDeps["primitives"]>>);
+    const planned = await dispatch(
+      {
+        Action: "plan",
+        ProjectGcsUri: "gs://b/sites/modes/project.tar.gz",
+        PlanOutputGcsPrefix: "gs://b/renders/modes/",
+        Config: { fps: 30, width: 640, height: 360, format: "mp4" },
+      },
+      deps,
+    );
+    if (!("PlanProtocol" in planned) || planned.PlanProtocol !== "v2")
+      throw new Error("expected v2");
+    const chunks = modes.map((_, index) => `gs://b/renders/modes/chunks/000${index}.mp4`);
+    for (const uri of chunks) gcs.seed(uri, Buffer.from("CHUNK"));
+    const opsBefore = gcs.ops.length;
+    const res = await createApp(deps).request("/", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
         Action: "assemble",
         PlanProtocol: "v2",
-        PlanV2ManifestGcsUri: "gs://b/renders/r1/v2/manifest.json",
-        PlanV2ArtifactGcsPrefix: "gs://b/renders/r1/v2/artifacts/sha256",
-        PlanHash: PLAN_HASH,
+        PlanV2ManifestGcsUri: planned.PlanV2ManifestGcsUri,
+        PlanV2ArtifactGcsPrefix: planned.PlanV2ArtifactGcsPrefix,
+        PlanHash: planned.PlanHash,
         ChunkResults: modes.map((CaptureMode, ChunkIndex) => ({
           ChunkIndex,
           Attempt: "AbCdEf",
+          ChunkGcsUri: chunks[ChunkIndex],
           CaptureMode,
           LaunchCaptureMode: launches[ChunkIndex],
           ChunkRecordVersion: CHUNK_RECORD_VERSION,
         })),
-        ChunkOutputGcsPrefix: "gs://b/renders/r1",
         AudioGcsUri: null,
-        OutputGcsUri: "gs://b/renders/r1/out.mp4",
+        OutputGcsUri: "gs://b/renders/modes/out.mp4",
         Format: "mp4",
       }),
     });
+    const chunkReads = gcs.ops
+      .slice(opsBefore)
+      .filter((op) => JSON.stringify(op).includes("/chunks/"));
+    return { res, chunkReads };
+  }
+
+  it.each([
+    ["captured in different modes", ["beginframe", "screenshot"], [undefined, undefined]],
+    ["launched in different modes", ["drawelement", "drawelement"], ["beginframe", "screenshot"]],
+  ] as const)("refuses, without retry, to assemble chunks %s", async (_label, modes, launches) => {
+    const { res, chunkReads } = await assembleTwoChunks({}, modes, launches);
     expect(res.status).toBe(400);
     expect(await res.json()).toMatchObject({ error: "MixedCaptureModesError" });
-    expect(gcs.ops).toEqual([]);
+    expect(chunkReads).toEqual([]);
+  });
+
+  it("joins a chunk that blends a shader transition with one captured in another mode", async () => {
+    const blends = {
+      useLayeredHdrComposite: true,
+      transitionFrames: [{ startFrame: 40, endFrame: 50 }],
+    };
+    const modes = ["beginframe", "screenshot"];
+    const { res, chunkReads } = await assembleTwoChunks(blends, modes, modes);
+    expect(await res.json()).toMatchObject({ Action: "assemble", FramesEncoded: 60 });
+    expect(chunkReads).toHaveLength(2);
   });
 
   it("does not retry a chunk whose frame shows an image that never arrived", async () => {
