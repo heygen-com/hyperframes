@@ -284,6 +284,9 @@ export interface CaptureSession {
   scriptLoadFailures: string[];
   /** Closed origin and error of each of `scriptLoadFailures`, same order. */
   scriptLoadCauses?: ScriptLoadCause[];
+  imageLoadFailures?: string[];
+  loadedImageUrls?: Set<string>;
+  mediaReadinessCollected?: boolean;
   /** A fetch or XHR failed or answered HTTP >= 400: a throw after it may not repeat. */
   dataRequestFailed?: boolean;
   /** A request of any kind failed or answered HTTP >= 400: a rejected setup after it may not repeat. */
@@ -1983,6 +1986,8 @@ async function constructCaptureSession(
     isInitialized: false,
     browserConsoleBuffer: [],
     scriptLoadFailures: [],
+    imageLoadFailures: [],
+    loadedImageUrls: new Set(),
     pageErrors: [],
     subTimelineWaitMemo: sessionOptions.subTimelineWaitMemo ?? {},
     warnings: [],
@@ -2901,31 +2906,89 @@ export async function waitForImagesReady(
 type MediaReadinessSnapshot = {
   pendingImages: string[];
   failedImages: string[];
+  domImageUrls: string[];
   pendingVideos: string[];
   failedVideos: string[];
 };
+
+async function probeNonDomImageDecodes(
+  page: Page,
+  urls: readonly string[],
+  timeoutMs: number,
+): Promise<{ failed: string[]; pending: string[] }> {
+  return (
+    (await page.evaluate(
+      async (candidateUrls: string[], limitMs: number) => {
+        const failed: string[] = [];
+        const pending: string[] = [];
+        if (typeof Image !== "function") return { failed, pending };
+        const schedule =
+          (typeof window !== "undefined"
+            ? (
+                window as Window & {
+                  __HF_VIRTUAL_TIME__?: { originalSetTimeout?: typeof setTimeout };
+                }
+              ).__HF_VIRTUAL_TIME__?.originalSetTimeout
+            : undefined) ?? setTimeout;
+        await Promise.all(
+          [...new Set(candidateUrls)].map(async (url) => {
+            const img = new Image();
+            img.src = url;
+            let timer: ReturnType<typeof setTimeout> | undefined;
+            const expired = new Promise<"pending">((resolve) => {
+              timer = schedule(() => resolve("pending"), limitMs);
+            });
+            try {
+              const outcome = await Promise.race([
+                img.decode().then(
+                  () => "ready" as const,
+                  () => "failed" as const,
+                ),
+                expired,
+              ]);
+              if (outcome === "failed") failed.push(url);
+              else if (outcome === "pending") pending.push(url);
+            } finally {
+              if (timer !== undefined) clearTimeout(timer);
+            }
+          }),
+        );
+        return { failed, pending };
+      },
+      [...urls],
+      timeoutMs,
+    )) ?? { failed: [], pending: [] }
+  );
+}
 
 /** @internal exported for contract testing. */
 export async function collectMediaReadinessWarnings(
   page: Page,
   skipIds: readonly string[],
   timeoutMs: number,
+  failedImageUrls: readonly string[] = [],
+  loadedImageUrls: readonly string[] = [],
 ): Promise<CaptureWarning[]> {
   const snapshot = await page.evaluate((skipIdList: readonly string[]): MediaReadinessSnapshot => {
     const skipped = new Set(skipIdList);
+    const domImageUrls = new Set<string>();
     const result: MediaReadinessSnapshot = {
       pendingImages: [],
       failedImages: [],
+      domImageUrls: [],
       pendingVideos: [],
       failedVideos: [],
     };
 
     for (const img of document.querySelectorAll("img")) {
+      if (img.currentSrc) domImageUrls.add(img.currentSrc);
+      if (img.src) domImageUrls.add(img.src);
       const src = img.getAttribute("src") || "";
       if (!src || src.startsWith("data:")) continue;
       if (!img.complete) result.pendingImages.push(img.src || src);
       else if (img.naturalWidth <= 0) result.failedImages.push(img.src || src);
     }
+    result.domImageUrls = [...domImageUrls];
 
     // Browser media readiness is a frame-capture requirement only for video.
     // Audio is extracted and mixed out of band by the producer, so an idle
@@ -2946,6 +3009,23 @@ export async function collectMediaReadinessWarnings(
     return result;
   }, skipIds);
 
+  const domSet = new Set(snapshot.domImageUrls);
+  const snapshotFailed = new Set(snapshot.failedImages);
+  const initialFailed = new Set(failedImageUrls);
+  const nonDomLoaded = loadedImageUrls.filter(
+    (url) => !domSet.has(url) && !snapshotFailed.has(url) && !initialFailed.has(url),
+  );
+  const extra =
+    nonDomLoaded.length > 0
+      ? await probeNonDomImageDecodes(
+          page,
+          nonDomLoaded,
+          Math.min(timeoutMs, BACKGROUND_DECODE_TIMEOUT_MS),
+        )
+      : { failed: [], pending: [] };
+  const failedImages = [...snapshot.failedImages, ...extra.failed, ...failedImageUrls];
+  const pendingImages = [...snapshot.pendingImages, ...extra.pending];
+
   const warnings: CaptureWarning[] = [];
   const append = (
     code: CaptureWarning["code"],
@@ -2962,8 +3042,8 @@ export async function collectMediaReadinessWarnings(
       details: { mediaType, sources: [...new Set(sources)].sort(), timeoutMs },
     });
   };
-  append("media_readiness_timeout", "image", snapshot.pendingImages);
-  append("media_load_failed", "image", snapshot.failedImages);
+  append("media_readiness_timeout", "image", pendingImages);
+  append("media_load_failed", "image", failedImages);
   append("media_readiness_timeout", "video", snapshot.pendingVideos);
   append("media_load_failed", "video", snapshot.failedVideos);
   return warnings;
@@ -2991,11 +3071,20 @@ export function recordCaptureWarnings(
 function recordReadiness(session: CaptureSession, warnings: readonly CaptureWarning[]): void {
   recordCaptureWarnings(session, warnings);
   for (const warning of warnings) {
-    if (warning.code !== "media_readiness_timeout" || warning.details?.mediaType !== "image")
-      continue;
-    session.lateImages ??= new Set();
-    for (const source of warning.details.sources ?? []) session.lateImages.add(source);
+    if (warning.details?.mediaType !== "image") continue;
+    if (warning.code === "media_readiness_timeout") {
+      session.lateImages ??= new Set();
+      for (const source of warning.details.sources ?? []) session.lateImages.add(source);
+    } else if (warning.code === "media_load_failed") {
+      const failures = (session.imageLoadFailures ??= []);
+      for (const source of warning.details.sources ?? []) {
+        const kept = boundedPageText(source);
+        if (failures.length < PAGE_LIST_MAX && !failures.includes(kept)) failures.push(kept);
+      }
+    }
   }
+  session.mediaReadinessCollected = true;
+  session.loadedImageUrls?.clear();
 }
 
 /** Thrown when a font or picture has not settled by the ready limit: the video could silently lack it. */
@@ -3595,6 +3684,30 @@ function recordScriptLoadFailure(
   }
 }
 
+function imageRequestUrl(
+  request: { url?: () => string; redirectChain?: () => Array<{ url: () => string }> },
+  fallbackUrl: string,
+): string {
+  return request.redirectChain?.()[0]?.url() ?? fallbackUrl;
+}
+
+function recordImageLoadFailure(session: CaptureSession, url: string): void {
+  if (!url || /^(?:data|blob):/i.test(url)) return;
+  const kept = boundedPageText(url);
+  const failures = (session.imageLoadFailures ??= []);
+  if (failures.length >= PAGE_LIST_MAX || failures.includes(kept)) return;
+  failures.push(kept);
+  if (session.mediaReadinessCollected) {
+    recordCaptureWarnings(session, [
+      {
+        code: "media_load_failed",
+        message: "image media failed to load during capture",
+        details: { mediaType: "image", sources: [kept] },
+      },
+    ]);
+  }
+}
+
 type ScriptLoadOrigin = "local" | "cdn" | "remote" | "unknown";
 export interface ScriptLoadCause {
   origin: ScriptLoadOrigin;
@@ -3675,7 +3788,9 @@ export function isBrowsersOwnIconRequest(
 
 export function recordFailedRequest(
   session: CaptureSession,
-  request: Pick<HTTPRequest, "resourceType" | "url" | "method" | "failure">,
+  request: Pick<HTTPRequest, "resourceType" | "url" | "method" | "failure"> & {
+    redirectChain?: HTTPRequest["redirectChain"];
+  },
 ): void {
   const resourceType = request.resourceType();
   const url = request.url();
@@ -3693,6 +3808,8 @@ export function recordFailedRequest(
         url,
         classifyScriptLoadCause(url, session.serverUrl, failureText),
       );
+    } else if (resourceType === "image") {
+      recordImageLoadFailure(session, imageRequestUrl(request, url));
     }
   }
   if (shouldIgnoreRequestFailureDiagnostic({ resourceType, url, failureText })) return;
@@ -3855,6 +3972,21 @@ async function initializeSessionPage(session: CaptureSession): Promise<void> {
     if (!counted(request)) return;
     requestsInFlight.delete(request);
     session.requestsSettled = (session.requestsSettled ?? 0) + 1;
+    if (request.resourceType() === "image" && !session.mediaReadinessCollected) {
+      const response = request.response?.();
+      const status = response?.status();
+      const cacheControl = response?.headers?.()["cache-control"] ?? "";
+      const url = imageRequestUrl(request, request.url());
+      if (
+        status !== undefined &&
+        status < 400 &&
+        !/\bno-store\b/i.test(cacheControl) &&
+        !/^(?:data|blob):/i.test(url)
+      ) {
+        const loaded = (session.loadedImageUrls ??= new Set());
+        if (loaded.size < PAGE_LIST_MAX) loaded.add(boundedPageText(url));
+      }
+    }
   });
   page.on("requestfailed", (request) => {
     if (counted(request)) recordFailedRequest(session, request);
@@ -3867,7 +3999,8 @@ async function initializeSessionPage(session: CaptureSession): Promise<void> {
   page.on("response", (response) => {
     const status = response.status();
     const request = response.request();
-    const isScript = request.resourceType() === "script";
+    const resourceType = request.resourceType();
+    const isScript = resourceType === "script";
     const responseUrl = response.url();
     if (status < 400) {
       if (isScript && responseUrl.startsWith(`${serverUrl}/`)) {
@@ -3875,12 +4008,26 @@ async function initializeSessionPage(session: CaptureSession): Promise<void> {
         if (servedScriptUrlDigests.size < SERVED_SCRIPTS_MAX || servedScriptUrlDigests.has(served))
           servedScriptUrlDigests.add(served);
         else session.tooManyServedScripts = true;
+      } else if (
+        resourceType === "image" &&
+        !session.mediaReadinessCollected &&
+        session.imageLoadFailures?.length
+      ) {
+        const index = session.imageLoadFailures.indexOf(
+          boundedPageText(imageRequestUrl(request, responseUrl)),
+        );
+        if (index >= 0) session.imageLoadFailures.splice(index, 1);
       }
       return;
     }
 
-    if (counted(request)) session.requestFailed = true;
-    if (isDataRequest(request.resourceType())) session.dataRequestFailed = true;
+    if (counted(request)) {
+      session.requestFailed = true;
+      if (resourceType === "image") {
+        recordImageLoadFailure(session, imageRequestUrl(request, responseUrl));
+      }
+    }
+    if (isDataRequest(resourceType)) session.dataRequestFailed = true;
     if (isScript) {
       recordScriptLoadFailure(
         session,
@@ -3892,7 +4039,7 @@ async function initializeSessionPage(session: CaptureSession): Promise<void> {
       session,
       formatHttpErrorDiagnostic({
         method: request.method(),
-        resourceType: request.resourceType(),
+        resourceType,
         url: response.url(),
         status,
         statusText: response.statusText(),
@@ -4048,7 +4195,13 @@ async function initializeSessionPage(session: CaptureSession): Promise<void> {
     }
     recordReadiness(
       session,
-      await collectMediaReadinessWarnings(page, skipVideoIds, pageReadyTimeout),
+      await collectMediaReadinessWarnings(
+        page,
+        skipVideoIds,
+        pageReadyTimeout,
+        session.imageLoadFailures,
+        session.loadedImageUrls ? [...session.loadedImageUrls] : undefined,
+      ),
     );
     await recordLiveMapWarning(session, page);
 
@@ -4212,7 +4365,13 @@ async function initializeSessionPage(session: CaptureSession): Promise<void> {
     }
     recordReadiness(
       session,
-      await collectMediaReadinessWarnings(page, bfSkipVideoIds, pageReadyTimeout),
+      await collectMediaReadinessWarnings(
+        page,
+        bfSkipVideoIds,
+        pageReadyTimeout,
+        session.imageLoadFailures,
+        session.loadedImageUrls ? [...session.loadedImageUrls] : undefined,
+      ),
     );
     await recordLiveMapWarning(session, page);
 

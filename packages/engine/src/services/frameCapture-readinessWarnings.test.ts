@@ -17,11 +17,14 @@ function makePage(input: {
     error?: unknown;
     sourceChild?: boolean;
   }>;
+  decodedUrls?: string[];
+  decodeFailures?: Record<string, boolean>;
 }): Page {
   return {
-    evaluate: async (fn: (skipIds: readonly string[]) => unknown, skipIds: readonly string[]) => {
+    evaluate: async (fn: (...args: unknown[]) => unknown, ...args: unknown[]) => {
       const previousDocument = Reflect.get(globalThis, "document");
       const previousMedia = Reflect.get(globalThis, "HTMLMediaElement");
+      const previousImage = Reflect.get(globalThis, "Image");
       Reflect.set(globalThis, "HTMLMediaElement", {
         NETWORK_NO_SOURCE: 3,
         HAVE_CURRENT_DATA: 2,
@@ -50,11 +53,25 @@ function makePage(input: {
           }));
         },
       });
+      if (input.decodeFailures !== undefined) {
+        Reflect.set(
+          globalThis,
+          "Image",
+          class {
+            src = "";
+            async decode(): Promise<void> {
+              input.decodedUrls?.push(this.src);
+              if (input.decodeFailures?.[this.src]) throw new Error("decode failed");
+            }
+          },
+        );
+      }
       try {
-        return await fn(skipIds);
+        return await fn(...args);
       } finally {
         Reflect.set(globalThis, "document", previousDocument);
         Reflect.set(globalThis, "HTMLMediaElement", previousMedia);
+        Reflect.set(globalThis, "Image", previousImage);
       }
     },
   } as unknown as Page;
@@ -109,6 +126,62 @@ describe("collectMediaReadinessWarnings", () => {
     });
 
     await expect(collectMediaReadinessWarnings(page, [], 1000)).resolves.toEqual([]);
+  });
+
+  it("merges failedImageUrls into media_load_failed and deduplicates URLs shared with <img>", async () => {
+    const page = makePage({
+      images: [{ src: "/shared.png", complete: true, naturalWidth: 0 }],
+    });
+
+    const warnings = await collectMediaReadinessWarnings(page, [], 1000, [
+      "/shared.png",
+      "/bg-missing.png",
+    ]);
+
+    expect(warnings).toEqual([
+      {
+        code: "media_load_failed",
+        message: "image media failed to load before capture",
+        details: {
+          mediaType: "image",
+          sources: ["/bg-missing.png", "/shared.png"],
+          timeoutMs: 1000,
+        },
+      },
+    ]);
+  });
+
+  it("probes only non-DOM loadedImageUrls and reports undecodable images as media_load_failed", async () => {
+    const decodedUrls: string[] = [];
+    const page = makePage({
+      images: [{ src: "/dom.png", complete: true, naturalWidth: 100 }],
+      decodedUrls,
+      decodeFailures: {
+        "/corrupt.png": true,
+        "/valid-bg.png": false,
+      },
+    });
+
+    const warnings = await collectMediaReadinessWarnings(
+      page,
+      [],
+      1000,
+      [],
+      ["/dom.png", "/corrupt.png", "/valid-bg.png"],
+    );
+
+    expect(decodedUrls).toEqual(["/corrupt.png", "/valid-bg.png"]);
+    expect(warnings).toEqual([
+      {
+        code: "media_load_failed",
+        message: "image media failed to load before capture",
+        details: {
+          mediaType: "image",
+          sources: ["/corrupt.png"],
+          timeoutMs: 1000,
+        },
+      },
+    ]);
   });
 });
 

@@ -8,6 +8,7 @@ import {
   buildZeroDurationDiagnostic,
   pollHfReady,
   recordBackgroundDecodeTimeouts,
+  recordFailedRequest,
   recordSubTimelineWarning,
   captureFramesBatchPipelined,
   captureFrameToBufferPipelined,
@@ -253,6 +254,117 @@ describe("classifyPageError", () => {
       }),
     });
     expect(session.dataRequestFailed).toBe(marked);
+  });
+
+  it("records image HTTP errors and non-aborted request failures while ignoring net::ERR_ABORTED", async () => {
+    const { session, pageListeners } = await listenedSession();
+    const imageRequest = (url: string) => ({
+      resourceType: () => "image",
+      method: () => "GET",
+      url: () => url,
+      initiator: () => ({ type: "parser" }),
+      isNavigationRequest: () => false,
+    });
+    pageListeners.get("response")?.({
+      status: () => 404,
+      statusText: () => "Not Found",
+      url: () => `${server}/missing-bg.png`,
+      request: () => imageRequest(`${server}/missing-bg.png`),
+    });
+    recordFailedRequest(session, {
+      ...imageRequest(`${server}/reset-bg.png`),
+      failure: () => ({ errorText: "net::ERR_CONNECTION_RESET" }),
+    });
+    recordFailedRequest(session, {
+      ...imageRequest(`${server}/aborted-bg.png`),
+      failure: () => ({ errorText: "net::ERR_ABORTED" }),
+    });
+    expect(session.imageLoadFailures).toEqual([
+      `${server}/missing-bg.png`,
+      `${server}/reset-bg.png`,
+    ]);
+  });
+
+  it("clears a transient image failure when HTTP 200 arrives before media readiness is collected", async () => {
+    const { session, pageListeners } = await listenedSession();
+    const url = `${server}/flaky-bg.png`;
+    const request = {
+      resourceType: () => "image",
+      method: () => "GET",
+      url: () => url,
+      initiator: () => ({ type: "parser" }),
+      isNavigationRequest: () => false,
+    };
+    pageListeners.get("response")?.({
+      status: () => 503,
+      statusText: () => "Service Unavailable",
+      url: () => url,
+      request: () => request,
+    });
+    expect(session.imageLoadFailures).toEqual([url]);
+    pageListeners.get("response")?.({
+      status: () => 200,
+      statusText: () => "OK",
+      url: () => url,
+      request: () => request,
+    });
+    expect(session.imageLoadFailures).toEqual([]);
+  });
+
+  it("emits media_load_failed immediately once readiness is collected and deduplicates repeats", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const { session, pageListeners } = await listenedSession();
+      session.mediaReadinessCollected = true;
+      const url = `${server}/late-bg.png`;
+      const emit404 = () =>
+        pageListeners.get("response")?.({
+          status: () => 404,
+          statusText: () => "Not Found",
+          url: () => url,
+          request: () => ({
+            resourceType: () => "image",
+            method: () => "GET",
+            url: () => url,
+            initiator: () => ({ type: "parser" }),
+            isNavigationRequest: () => false,
+          }),
+        });
+      emit404();
+      emit404();
+      expect(session.warnings).toEqual([
+        {
+          code: "media_load_failed",
+          message: "image media failed to load during capture",
+          details: { mediaType: "image", sources: [url] },
+        },
+      ]);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("caps imageLoadFailures at PAGE_LIST_MAX and truncates oversized URLs", async () => {
+    const { session, pageListeners } = await listenedSession();
+    for (let n = 0; n < 80; n++) {
+      const url = `${server}/${n}:${"i".repeat(2_500)}.png`;
+      pageListeners.get("response")?.({
+        status: () => 404,
+        statusText: () => "Not Found",
+        url: () => url,
+        request: () => ({
+          resourceType: () => "image",
+          method: () => "GET",
+          url: () => url,
+          initiator: () => ({ type: "parser" }),
+          isNavigationRequest: () => false,
+        }),
+      });
+    }
+    expect(session.imageLoadFailures).toHaveLength(50);
+    expect(Math.max(...(session.imageLoadFailures ?? []).map((u) => u.length))).toBeLessThanOrEqual(
+      2_000,
+    );
   });
 
   // fails without the fix: a page whose process died left no line, only the failed calls after it
