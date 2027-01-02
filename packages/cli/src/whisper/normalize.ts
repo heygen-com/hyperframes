@@ -77,14 +77,22 @@ function detectJsonFormat(raw: unknown): TranscriptFormat {
 // Parsers
 // ---------------------------------------------------------------------------
 
-/**
- * Distribute timestamps evenly across zero-duration word clusters.
- * Whisper sometimes assigns identical start/end to sequences of words,
- * making karaoke highlights flash through them instantly.
- *
- * Also handles malformed timestamps where start > end — these are treated
- * the same as zero-duration and get interpolated from surrounding words.
- */
+const MIN_WORD_SECONDS = 0.04;
+
+function clusterTiming(start: number, count: number, next?: Word) {
+  if (!next) return { start, step: 0.3 };
+  const gap = (next.start - start) / count;
+  if (gap >= MIN_WORD_SECONDS) return { start, step: gap };
+
+  // Too little of the next word is left after the previous one, so share all of it.
+  const tooShort = next.end - start < (count + 1) * MIN_WORD_SECONDS;
+  const from = tooShort ? Math.min(start, next.start) : start;
+  const step = (next.end - from) / (count + 1);
+  next.start = round3(from + count * step);
+  return { start: from, step };
+}
+
+/** Spread zero-duration and reversed words across the gap or share the next word. */
 function interpolateZeroDuration(words: Word[]): void {
   for (let i = 0; i < words.length; i++) {
     const wi = words[i];
@@ -95,18 +103,12 @@ function interpolateZeroDuration(words: Word[]): void {
       if (!wj || wj.start < wj.end) break;
       j++;
     }
-    const clusterLen = j - i;
-    const prev = i > 0 ? words[i - 1] : undefined;
-    const prevEnd = prev ? prev.end : wi.start;
-    const nextWord = j < words.length ? words[j] : undefined;
-    const nextStart = nextWord ? nextWord.start : prevEnd + clusterLen * 0.3;
-    const span = nextStart - prevEnd;
-    const perWord = span / clusterLen;
+    const { start, step } = clusterTiming(words[i - 1]?.end ?? wi.start, j - i, words[j]);
     for (let k = i; k < j; k++) {
       const wk = words[k];
       if (!wk) continue;
-      wk.start = round3(prevEnd + (k - i) * perWord);
-      wk.end = round3(prevEnd + (k - i + 1) * perWord);
+      wk.start = round3(start + (k - i) * step);
+      wk.end = round3(start + (k - i + 1) * step);
     }
     i = j - 1;
   }

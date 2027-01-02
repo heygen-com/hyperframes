@@ -1255,6 +1255,115 @@ describe("whisper-cpp zero-duration interpolation", () => {
     expect(iWord.start).toBeCloseTo(0.5, 1);
     expect(iWord.end).toBeCloseTo(1, 1);
   });
+
+  it.each([
+    {
+      name: "touching neighbors",
+      tokens: [
+        [" hello", 0, 500],
+        [" I", 500, 500],
+        [" know", 500, 1000],
+      ],
+      expected: [
+        [0, 0.5],
+        [0.5, 0.75],
+        [0.75, 1],
+      ],
+    },
+    {
+      name: "a cluster between touching neighbors",
+      tokens: [
+        [" hello", 0, 500],
+        [" we", 500, 500],
+        [" are", 500, 500],
+        [" here", 500, 500],
+        [" now", 500, 1500],
+      ],
+      expected: [
+        [0, 0.5],
+        [0.5, 0.75],
+        [0.75, 1],
+        [1, 1.25],
+        [1.25, 1.5],
+      ],
+    },
+    {
+      name: "overlapping neighbors",
+      tokens: [
+        [" hello", 0, 1200],
+        [" I", 1100, 1100],
+        [" know", 1000, 1500],
+      ],
+      expected: [
+        [0, 1.2],
+        [1.2, 1.35],
+        [1.35, 1.5],
+      ],
+    },
+    {
+      name: "a next word entirely inside the previous word",
+      tokens: [
+        [" a", 0, 2000],
+        [" b", 1100, 1100],
+        [" c", 1000, 1500],
+        [" d", 2000, 2500],
+      ],
+      expected: [
+        [0, 2],
+        [1, 1.25],
+        [1.25, 1.5],
+        [2, 2.5],
+      ],
+    },
+    {
+      name: "a next word ending just after the previous word",
+      tokens: [
+        [" a", 0, 2000],
+        [" b", 1100, 1100],
+        [" c", 1000, 2001],
+      ],
+      expected: [
+        [0, 2],
+        [1, 1.501],
+        [1.501, 2.001],
+      ],
+    },
+    {
+      name: "a gap shorter than a frame",
+      tokens: [
+        [" hello", 0, 500],
+        [" I", 500, 500],
+        [" know", 510, 1000],
+      ],
+      expected: [
+        [0, 0.5],
+        [0.5, 0.75],
+        [0.75, 1],
+      ],
+    },
+    {
+      name: "the first word",
+      tokens: [
+        [" I", 0, 0],
+        [" know", 0, 900],
+      ],
+      expected: [
+        [0, 0.45],
+        [0.45, 0.9],
+      ],
+    },
+  ])("shares the next word's time with $name", ({ tokens, expected }) => {
+    const path = tmpFile(
+      "nogap.json",
+      JSON.stringify({
+        transcription: [
+          { tokens: tokens.map(([text, from, to]) => ({ text, offsets: { from, to } })) },
+        ],
+      }),
+    );
+    const { words } = loadTranscript(path);
+    expect(words.map((word) => [word.start, word.end])).toEqual(expected);
+  });
 });
 
 describe("patchCaptionHtml", () => {
