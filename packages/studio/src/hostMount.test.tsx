@@ -32,9 +32,9 @@ import {
 } from "./index";
 
 // The file `check` and `render` read beside the history. Nothing here reads it, and its lock and forced writes are most
-// of this file's disk work: on a busy Windows runner they ran the undo test past its time limit.
-vi.mock("../../studio-server/src/history/videoState", async (load) => ({
-  ...(await load<object>()),
+// of this file's disk work: on a busy Windows runner they can run the undo test past its time limit.
+vi.mock(import("../../studio-server/src/history/videoState"), async (load) => ({
+  ...(await load()),
   writeHistoryState: async () => {},
 }));
 
