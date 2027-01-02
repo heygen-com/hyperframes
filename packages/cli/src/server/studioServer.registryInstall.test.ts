@@ -259,6 +259,19 @@ describe("Studio catalog install", () => {
     expect(inPlace).toEqual([]);
   });
 
+  it("keeps an edit made as the block lands on the next install", async () => {
+    const { link, real } = projectWithRegistry();
+    const install = installer(link);
+    const file = join(real, "scenes/studio-drop-block.html");
+    vi.mocked(trackRegistryItemAdded).mockImplementationOnce(() => {
+      writeFileSync(file, "local edit");
+    });
+    await install("studio-drop-block");
+    expect(readFileSync(file, "utf8")).toBe("local edit");
+    await install("studio-drop-block");
+    expect(readFileSync(file, "utf8")).toBe("local edit");
+  });
+
   it("keeps an edit to one block when another block is installed", async () => {
     const { link, real } = projectWithRegistry();
     const install = installer(link);

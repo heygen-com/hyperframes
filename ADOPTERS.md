@@ -6,6 +6,11 @@ Adding your organization helps the community understand how HyperFrames is being
 
 ## How to add your organization
 
+We list two kinds of adopters:
+
+- **Companies** with a live product and visible customers.
+- **Open source projects** with at least 6 months of history, several outside contributors, and clear use of HyperFrames.
+
 Open a pull request that adds a row to the table below. Keep entries short:
 
 - **Organization** — your company or project name, linked to your website.
@@ -37,3 +42,4 @@ If you'd rather not be listed publicly, that's fine — drop a note in [our Disc
 | [Rushes](https://tryrushes.com)                          | [@iamredmh](https://github.com/iamredmh)           | Renders agent-built HyperFrames pages into review cuts, and sends notes pinned to exact frames back to the agent to fix.      |
 | [FlytBase](https://www.flytbase.com)                     | [@adp1310-gif](https://github.com/adp1310-gif)     | Makes FlytBase's marketing films (launch videos, explainers and social reels) with Claude Code and HyperFrames.               |
 | [brief2mp4](https://github.com/qualixar/brief2mp4)       | [@varun369](https://github.com/varun369)           | Qualixar's open Claude Code and Codex skill: renders a written brief with HyperFrames, then checks the MP4 against it.        |
+| [Clips Kitty](https://colingpt9.github.io/clips-studio/) | [@ColinGPT9](https://github.com/ColinGPT9)         | Puts HyperFrames animations on people's Shorts in a free Windows app, by hand or through its AI chat, rendered on their PC.   |

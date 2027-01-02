@@ -59,6 +59,11 @@ const metadata = extractCompositionMetadata(html);
 console.log(metadata.compositionId, metadata.compositionDuration, metadata.variables);
 ```
 
+For audio and video, `parseHtml` reads `mediaStartTime` from `data-playback-start`.
+If that offset is missing, invalid, or negative, it tries `data-media-start`.
+For example, `data-start="1" data-playback-start="4.5"` starts the clip one
+second into the timeline and plays from 4.5 seconds into the file.
+
 Generate a complete composition from `TimelineElement` data:
 
 ```ts
@@ -73,7 +78,9 @@ const html = generateHyperframesHtml(elements, 6, {
 ```
 
 The second argument is the requested duration in seconds. Pass a stable
-`compositionId` when output must be reproducible.
+`compositionId` when output must be reproducible. With `includeScripts: true`,
+an audio or video clip starts at `startTime` on the timeline and plays from
+`mediaStartTime` seconds into its source file.
 
 Composition generators require trusted authors for code-bearing inputs. `styles` and
 `generateHyperframesStyles` preserve authored CSS, which can load external resources.

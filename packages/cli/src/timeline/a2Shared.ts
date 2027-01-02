@@ -15,7 +15,7 @@ import { fpsToNumber, parseFpsWithDefault } from "@hyperframes/core";
 import { isInsideSpan, sameInstant, spansShareTime } from "@hyperframes/core/clip-facts";
 import { readCompositionFps } from "../utils/compositionFps.js";
 import { readFileSync } from "node:fs";
-import type { ProjectTimeline, TimelineRow } from "./describeProject.js";
+import { roundMs, type ProjectTimeline, type TimelineRow } from "./describeProject.js";
 import { resolveRef } from "./resolveRef.js";
 import { parseTimeExpression } from "./timeExpr.js";
 import { setCommandExitCode } from "../utils/commandResult.js";
@@ -97,6 +97,8 @@ function nextFreeSplitId(source: string, base: string): string {
   return `${prefix}-${suffix}`;
 }
 
+const isAfter = (a: number, b: number) => a > b && !sameInstant(a, b);
+
 function parseMutationTime(
   context: MutationContext,
   expression: string,
@@ -104,7 +106,7 @@ function parseMutationTime(
 ): ParsedMutationTime {
   const value = context.parseTime(expression);
   if (!value.ok) return { ok: false, reason: value.reason, fix };
-  if (value.seconds < 0 || value.seconds > context.duration) {
+  if (value.seconds < 0 || isAfter(value.seconds, context.duration)) {
     return {
       ok: false,
       reason: `time ${value.seconds} is outside the composition duration`,
@@ -180,7 +182,7 @@ function moveMutation(context: MutationContext, args: Record<string, unknown>): 
   const time = parseMutationTime(context, expression, "pass a valid time expression");
   if (!time.ok) return time;
   const end = time.seconds + context.row.duration;
-  if (end > context.duration) {
+  if (isAfter(end, context.duration)) {
     return {
       ok: false,
       reason: `move would end at ${end}, beyond composition duration ${context.duration}`,
@@ -503,7 +505,13 @@ export function decideMutation(
   }
 }
 
-export function rowAt(
+export function compositionEndOnClockOf(timeline: ProjectTimeline, row: TimelineRow): number {
+  if (!row.nested || !row.hostRow) return timeline.duration;
+  const host = rowAt(timeline, row.hostRow);
+  return roundMs(host.absStart + host.duration - row.mainTimelineOrigin);
+}
+
+function rowAt(
   timeline: ProjectTimeline,
   pointer: { kind: TimelineRow["trackKind"]; index: number },
 ): TimelineRow {

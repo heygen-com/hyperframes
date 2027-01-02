@@ -8,7 +8,7 @@ function unlessAnotherProcessKeepsTheHistory(error: unknown): void {
 
 const SAY_SO_AFTER_MS = 3_000;
 
-export async function captureArtifactRevision(projectDir: string) {
+export async function captureArtifactRevision(projectDir: string, requestedOutput?: string) {
   const notice = setTimeout(
     () =>
       console.error(
@@ -22,7 +22,12 @@ export async function captureArtifactRevision(projectDir: string) {
       .finally(() =>
         readersRestWhileThisRuns(projectDir, historyDeps.historyRoot).catch(() => undefined),
       );
-    return await beginArtifactCapture(projectDir, historyDeps.historyRoot, left ?? []);
+    return await beginArtifactCapture(
+      projectDir,
+      historyDeps.historyRoot,
+      left ?? [],
+      requestedOutput,
+    );
   } finally {
     clearTimeout(notice);
   }

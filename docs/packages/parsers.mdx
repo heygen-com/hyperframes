@@ -134,6 +134,9 @@ level cannot see that variable, so rewriting the call would save a script that
 throws. A value's own parameters (`stagger: (i) => i * 0.1`) and top-level
 variables don't count, so those calls still unroll.
 
+Each unrolled tween keeps its `delay`. When a `delay` is not a number the parser
+can read, the call or loop also stays as authored.
+
 High-level serialize / validate / keyframe-conversion helpers are on the main entry:
 
 ```typescript

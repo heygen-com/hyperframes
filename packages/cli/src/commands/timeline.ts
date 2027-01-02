@@ -7,7 +7,7 @@ import { resolveProject } from "../utils/project.js";
 import { withMeta } from "../utils/updateCheck.js";
 import { FIELDS_READ_BY_VERB, type MutationVerb } from "../timeline/verbFields.js";
 import { resolveExtraPositionals } from "../utils/reject-extra-positionals.js";
-import { assertKnownFlags } from "../utils/reject-unknown-flags.js";
+import { assertKnownFlags, isNegativeNumber } from "../utils/reject-unknown-flags.js";
 
 export const examples: Example[] = [
   ["Show every track and clip of the project in the current directory", "hyperframes timeline"],
@@ -92,6 +92,34 @@ const subCommands = {
     }),
 };
 
+const VALUE_FLAGS = new Set(
+  [
+    "dir",
+    ...Object.keys(MUTATION_OPTIONS).filter((name) => MUTATION_OPTIONS[name]?.type === "string"),
+  ].map((name) => `--${name}`),
+);
+
+function keepNegativeTimesPositional(rawArgs: string[], verb: string): void {
+  const verbAt = rawArgs.indexOf(verb);
+  const separator = rawArgs.indexOf("--");
+  const end = separator < 0 ? rawArgs.length : separator;
+  const isPositional = (tok: string, i: number) =>
+    i > verbAt &&
+    i < end &&
+    (!tok.startsWith("-") || isNegativeNumber(tok)) &&
+    !VALUE_FLAGS.has(rawArgs[i - 1] ?? "");
+  if (!rawArgs.some((tok, i) => isPositional(tok, i) && isNegativeNumber(tok))) return;
+  const before = rawArgs.slice(0, end);
+  rawArgs.splice(
+    0,
+    rawArgs.length,
+    ...before.filter((tok, i) => !isPositional(tok, i)),
+    "--",
+    ...before.filter(isPositional),
+    ...rawArgs.slice(end + 1),
+  );
+}
+
 function isTimelineSubcommand(first: string | undefined, rawArgs: string[]): boolean {
   if (!first || !Object.hasOwn(subCommands, first)) return false;
   const separator = rawArgs.indexOf("--");
@@ -130,7 +158,11 @@ export default defineCommand({
   subCommands,
   setup({ args, rawArgs, cmd }) {
     const first = args._[0];
-    if (!first || isTimelineSubcommand(first, rawArgs)) return;
+    if (!first) return;
+    if (isTimelineSubcommand(first, rawArgs)) {
+      keepNegativeTimesPositional(rawArgs, first);
+      return;
+    }
     assertKnownFlags({ args: cmd.args }, rawArgs);
     const separator = rawArgs.indexOf("--");
     const directoryIndex = rawArgs.indexOf(first);

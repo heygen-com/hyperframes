@@ -1571,17 +1571,32 @@
       "permanent": true
     },
     {
-      "source": "/quickstart-0",
-      "destination": "/quickstart",
-      "permanent": true
-    },
-    {
       "source": "/docs",
       "destination": "/introduction",
       "permanent": true
     },
     {
-      "source": "/docs/quickstart",
+      "source": "/docs/compositions",
+      "destination": "/concepts/compositions",
+      "permanent": true
+    },
+    {
+      "source": "/docs/rendering",
+      "destination": "/guides/rendering",
+      "permanent": true
+    },
+    {
+      "source": "/docs/:slug*",
+      "destination": "/:slug*",
+      "permanent": true
+    },
+    {
+      "source": "/guides/telemetry",
+      "destination": "/privacy",
+      "permanent": true
+    },
+    {
+      "source": "/quickstart-0",
       "destination": "/quickstart",
       "permanent": true
     },
@@ -1641,23 +1656,8 @@
       "permanent": true
     },
     {
-      "source": "/docs/compositions",
-      "destination": "/concepts/compositions",
-      "permanent": true
-    },
-    {
-      "source": "/docs/composition",
-      "destination": "/concepts/compositions",
-      "permanent": true
-    },
-    {
       "source": "/composition",
       "destination": "/concepts/compositions",
-      "permanent": true
-    },
-    {
-      "source": "/docs/rendering",
-      "destination": "/guides/rendering",
       "permanent": true
     },
     {

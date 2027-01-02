@@ -1,5 +1,5 @@
 import { strict as assert } from "node:assert";
-import { mkdtempSync, rmSync, mkdirSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { findExistingAsset, adoptExistingAssets, scanExistingAssets } from "./adopt.mjs";
@@ -68,6 +68,20 @@ function runTests() {
     assert.equal(found("천둥", "sfx"), undefined);
     cleanup();
   });
+
+  // Windows needs extra rights to make a link.
+  if (process.platform !== "win32") {
+    test("skips a broken link and still lists the other assets", () => {
+      setup();
+      drop("images/hero.jpg");
+      symlinkSync(join(tmp, "moved.mp4"), join(tmp, "assets", "clip.mp4"));
+      assert.deepEqual(
+        scanExistingAssets(tmp).map((asset) => asset.relativePath),
+        ["assets/images/hero.jpg"],
+      );
+      cleanup();
+    });
+  }
 
   test("a template's own pictures are not search hits", () => {
     setup();
