@@ -1,20 +1,26 @@
 // @vitest-environment node
-import { join } from "node:path";
+import { createHash } from "node:crypto";
+import { rmSync, writeFileSync } from "node:fs";
+import * as fsp from "node:fs/promises";
+import { basename, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   createWriteToken,
   fileContentVersion,
   recordFileWriteReceipt,
 } from "../helpers/fileVersion";
+import { START } from "./historyLog";
 import { createHistoryHarness, you } from "./__fixtures__/projectHistoryHarness";
 
-// Every synchronous fs call that names a path in the watched folder.
+const hashOf = (text: string) => createHash("sha256").update(text).digest("hex");
+
+// Every synchronous fs call that names a path in the watched folder, by either of its names on macOS.
 const blocking = vi.hoisted(() => ({ folder: "", calls: [] as string[] }));
 vi.mock("node:fs", async (load) => {
   const real = await load<typeof import("node:fs")>();
   const noted = (name: string, call: (...args: unknown[]) => unknown) =>
     Object.assign((...args: unknown[]) => {
-      if (blocking.folder && String(args[0]).startsWith(blocking.folder)) blocking.calls.push(name);
+      if (blocking.folder && String(args[0]).includes(blocking.folder)) blocking.calls.push(name);
       return call(...args);
     }, call);
   const calls = Object.entries(real).filter(
@@ -27,46 +33,70 @@ vi.mock("node:fs", async (load) => {
   return { ...real, ...watched, default: { ...real, ...watched } };
 });
 
-const lookup = vi.hoisted(() => ({ held: undefined as Promise<void> | undefined, asked: 0 }));
+vi.mock(import("node:fs/promises"), async (load) => {
+  const real = await load();
+  return { ...real, open: vi.fn(real.open) };
+});
+const { open: realOpen } =
+  await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+
+const lookup = vi.hoisted(() => ({
+  held: undefined as Promise<void> | undefined,
+  during: undefined as (() => Promise<void>) | undefined,
+  asked: 0,
+}));
 vi.mock(import("../helpers/projectDisk"), async (load) => {
   const real = await load();
   return {
     ...real,
     nearestRealPathOff: async (path) => {
       lookup.asked += 1;
+      await lookup.during?.();
       await lookup.held;
       return real.nearestRealPathOff(path);
     },
   };
 });
 
-const { project, open, reset } = createHistoryHarness();
+const { project, open, reset, tempDir } = createHistoryHarness();
 afterEach(async () => {
-  lookup.held = undefined;
-  lookup.asked = 0;
+  Object.assign(lookup, { held: undefined, during: undefined, asked: 0 });
+  vi.mocked(fsp.open).mockImplementation(realOpen);
   Object.assign(blocking, { folder: "", calls: [] });
   await reset();
 });
 
-function save(dir: string, write: (path: string, content: string) => void, overwrote: string) {
-  write("index.html", "studio");
-  recordFileWriteReceipt(join(dir, "index.html"), {
-    path: "index.html",
+function save(dir: string, path: string, overwrote: string, content: string) {
+  writeFileSync(join(dir, path), content);
+  recordFileWriteReceipt(join(dir, path), {
+    path,
     overwrote,
-    version: fileContentVersion("studio"),
+    version: fileContentVersion(content),
     writeToken: createWriteToken("tab"),
   });
 }
 
 describe("opening a project whose folder answers slowly", () => {
-  // fails without the fix: 21 such calls, and a drive that stopped answering held the whole program at the first.
+  // fails without the fix: a drive that stopped answering held the whole program at the first.
   it("makes no blocking disk call in the project folder", async () => {
-    const files = { "index.html": "first", "scenes/intro.html": "intro" };
-    const { projectDir, historyRoot, history } = await project(files);
+    const files = {
+      "index.html": "first",
+      "scenes/intro.html": "intro",
+      "scenes/old.html": "old",
+      "clip.mp4": "video",
+    };
+    const { projectDir, historyRoot, history, write } = await project(files);
     await history.close();
-    blocking.folder = projectDir;
-    await open(projectDir, historyRoot);
+    write("clip.mp4", "another video");
+    rmSync(join(projectDir, "scenes/old.html"));
+    blocking.folder = basename(projectDir);
+    const reopened = await open(projectDir, historyRoot);
     expect(blocking.calls).toEqual([]);
+    const changed = reopened
+      .list()
+      .at(-1)!
+      .files.map((file) => file.path);
+    expect(changed.sort()).toEqual(["clip.mp4", "scenes/old.html"]);
   });
 
   it("takes in a save made while the folder is looked up, so its undo brings back what it replaced", async () => {
@@ -80,7 +110,7 @@ describe("opening a project whose folder answers slowly", () => {
     await vi.waitFor(() => expect(lookup.asked).toBe(1));
 
     write("index.html", "another program");
-    save(projectDir, write, "another program");
+    save(projectDir, "index.html", "another program", "studio");
     answer();
     const reopened = await opening;
     const step = await reopened.claim(you, "Edit", ["index.html"], {
@@ -88,5 +118,48 @@ describe("opening a project whose folder answers slowly", () => {
     });
     expect(await reopened.undo(step!.id, { who: you })).toMatchObject({ ok: true });
     expect(read("index.html")).toBe("another program");
+  });
+  it("starts a file not copied yet where the first save made while the folder is looked up found it", async () => {
+    const [projectDir, historyRoot] = [tempDir("hf-slow-"), tempDir("hf-slow-root-")];
+    const copiedLater = "a".repeat(2 * 1024 ** 2);
+    writeFileSync(join(projectDir, "data.json"), copiedLater);
+    lookup.during = async () => {
+      lookup.during = undefined;
+      save(projectDir, "data.json", copiedLater, "saved");
+      save(projectDir, "data.json", "saved", "saved again");
+      // Time enough for a copy that does not wait for the lookup to read the saved bytes.
+      for (let reads = 0; reads < 100; reads += 1)
+        await fsp.readFile(join(projectDir, "data.json"));
+    };
+    const history = await open(projectDir, historyRoot);
+    await vi.waitFor(() => expect(history.peek(START)).toHaveProperty(["data.json"]));
+    expect(history.peek(START)!["data.json"]).toBe(hashOf(copiedLater));
+  });
+
+  it("does so for a small file whose copy began before the lookup and read the save during it", async () => {
+    const [projectDir, historyRoot] = [tempDir("hf-slow-"), tempDir("hf-slow-root-")];
+    const small = join(projectDir, "index.html");
+    writeFileSync(small, "first");
+    let answer = () => {};
+    const stalled = new Promise<void>((done) => (answer = done));
+    let read = () => {};
+    const readSaved = new Promise<void>((done) => (read = done));
+    vi.mocked(fsp.open).mockImplementation(async (...args: Parameters<typeof realOpen>) => {
+      if (String(args[0]) !== small) return realOpen(...args);
+      await stalled;
+      const handle = await realOpen(...args);
+      const close = handle.close.bind(handle);
+      handle.close = () => close().finally(read);
+      return handle;
+    });
+    lookup.during = async () => {
+      lookup.during = undefined;
+      save(projectDir, "index.html", "first", "saved");
+      answer();
+      await readSaved;
+    };
+    const history = await open(projectDir, historyRoot, { firstCopyFileMs: 1 });
+    await vi.waitFor(() => expect(history.peek(START)).toHaveProperty(["index.html"]));
+    expect(history.peek(START)!["index.html"]).toBe(hashOf("first"));
   });
 });

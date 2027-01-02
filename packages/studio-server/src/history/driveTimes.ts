@@ -1,7 +1,7 @@
 import type { Stats } from "node:fs";
 import { dirname, join } from "node:path";
 import { mkdir, open, rm, stat, type FileHandle } from "node:fs/promises";
-import { pinProjectRecord } from "../helpers/safePath.js";
+import { pinProjectRecordOff } from "../helpers/projectDisk.js";
 import { RACY_MS, statOf } from "./trackedFiles.js";
 
 const CLOCK_PATH = ".hyperframes/history-clock";
@@ -9,9 +9,9 @@ const PROBE_PATH = ".hyperframes/history-clock-probe";
 const MARGIN_MS = 20;
 
 /** The record file's own path in the project, none where a link stands in the way of it or of its folder. */
-function recordPath(projectDir: string, relativePath: string): string | null {
+async function recordPath(projectDir: string, relativePath: string): Promise<string | null> {
   const own = join(projectDir, relativePath);
-  return pinProjectRecord(projectDir, relativePath) === own ? own : null;
+  return (await pinProjectRecordOff(projectDir, relativePath)) === own ? own : null;
 }
 
 /** A new file at `path`: what stands there, a link included, is removed and never followed, and a folder there fails the call. */
@@ -74,7 +74,7 @@ export class DriveTimes {
   constructor(private readonly projectDir: string) {}
 
   async datesPromptly(): Promise<boolean> {
-    const probe = recordPath(this.projectDir, PROBE_PATH);
+    const probe = await recordPath(this.projectDir, PROBE_PATH);
     if (!probe) return false;
     this.promptly ??= datesWritesPromptly(probe).catch(() => {
       this.promptly = undefined;
@@ -85,7 +85,7 @@ export class DriveTimes {
 
   /** The file's stat once the drive's own clock is MARGIN_MS past its last change, so any later write must move it; none where datesWritesPromptly fails (FAT on its write and put-back checks, macOS exFAT on the put-back check), which keep the 2 s rule; network mounts are untested. */
   async provenStat(absPath: string): Promise<ProvenStat | undefined> {
-    const clock = recordPath(this.projectDir, CLOCK_PATH);
+    const clock = await recordPath(this.projectDir, CLOCK_PATH);
     if (!clock || !(await this.datesPromptly())) return undefined;
     let short = 0;
     for (let look = 0; look < 2; look += 1) {

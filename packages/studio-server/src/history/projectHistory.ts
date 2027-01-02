@@ -63,7 +63,7 @@ import {
   type FolderIdentity,
 } from "./historyId.js";
 import { takeHistoryOwnership } from "./ownerLock.js";
-import { isMissingFolder, planStep, putBack, standingAt, writeStep } from "./stepWriter.js";
+import { isMissingFolder, planStep, putBack, standingOff, writeStep } from "./stepWriter.js";
 import { namedUndoRefusal, namedUndoRefusalOf, type NamedUndoResult } from "./namedUndo.js";
 import { DriveTimes, type ProvenStat } from "./driveTimes.js";
 import { RACY_MS, TrackedFiles, fileTimeOf, statOf, type Tracked } from "./trackedFiles.js";
@@ -657,6 +657,10 @@ class Engine {
   /** Per path and hash an API write left, the hash of the bytes it replaced, until walked or written past. */
   overwritten = new Map<string, Map<string, string>>();
   stopHearing: (() => void) | undefined;
+  /** While the folder is looked up: the saves heard and the reads made, run in that order once it is known. */
+  untilLookedUp: (() => void)[] | undefined;
+  lookedUp = () => {};
+  savesHeard = new Promise<void>((heard) => (this.lookedUp = heard));
   writeToken: string | undefined;
   quietTimer: NodeJS.Timeout | undefined;
   maxTimer: NodeJS.Timeout | undefined;
@@ -932,9 +936,9 @@ class Engine {
   realDir = "";
   /** Listens before the folder's lookup, which a slow disk can hold: saves heard meanwhile are taken in after it. */
   async hearWrites(): Promise<void> {
-    const waiting: Parameters<OverwriteListener>[] = [];
-    let hear: OverwriteListener = (...save) => void waiting.push(save);
-    this.stopHearing = onFileOverwritten((...save) => hear(...save));
+    const waiting = (this.untilLookedUp = [] as (() => void)[]);
+    let hear: OverwriteListener = () => {};
+    this.stopHearing = onFileOverwritten((...save) => this.inOrder(() => hear(...save)));
     const realDir = await nearestRealPathOff(this.dir);
     this.realDir = realDir;
     hear = (absPath, version, bytes, sentToken) => {
@@ -959,7 +963,14 @@ class Engine {
           await this.storeBytes(bytes);
       }).catch((error) => this.options.onError?.(error));
     };
-    for (const save of waiting) hear(...save);
+    for (const step of waiting) step();
+    this.untilLookedUp = undefined;
+    this.lookedUp();
+  }
+
+  inOrder(step: () => void): void {
+    if (this.untilLookedUp) this.untilLookedUp.push(step);
+    else step();
   }
 
   async storeBytes(bytes: string | Uint8Array): Promise<void> {
@@ -1418,6 +1429,8 @@ class Engine {
       const provenance = (await this.movedSinceLeft(file.path))
         ? "unknown"
         : this.provenanceOf(copied, file.path);
+      // The bytes a save replaced are stored in the queue too, and the start below may be those.
+      await this.savesHeard;
       const record = this.queue(async () => {
         // Still named for the next open until recorded, so a failed record is never logged as added.
         if ((await this.recordAdopted(file, sweptAt, copied, provenance)) === "changing")
@@ -1582,10 +1595,12 @@ class Engine {
     const present = new Set(seen.map((file) => file.path));
     const inScope = scope && this.goneIfUnlisted(scope, seen);
     const gone = (path: string) => !present.has(path) && (!inScope || inScope(path));
-    const removed = [...this.tracked.keys()].filter(gone).map((path) => {
-      const standing = standingAt(this.dir, path);
-      return { fileTime: standing ? fileTimeOf(standing.stat) : undefined, path, file: null };
-    });
+    const removed = await Promise.all(
+      [...this.tracked.keys()].filter(gone).map(async (path) => {
+        const standing = await standingOff(this.dir, path);
+        return { fileTime: standing ? fileTimeOf(standing) : undefined, path, file: null };
+      }),
+    );
     // A file in the way of a removal (a/b over file a, or the reverse) appeared no earlier than that removal.
     const appearedAt = (file: (typeof seen)[number]): number | undefined => {
       const blocked = removed
@@ -1665,7 +1680,10 @@ class Engine {
       let heardAtRead: Map<string, string> | undefined;
       const noteRead = () => {
         readAfterStep = this.wentAhead.has(path) || undefined;
-        heardAtRead = new Map(this.overwritten.get(path));
+        const heard = (heardAtRead = new Map<string, string>());
+        this.inOrder(() =>
+          this.overwritten.get(path)?.forEach((was, after) => heard.set(after, was)),
+        );
       };
       if (isUncopied(path, size)) {
         const handed = this.handedReads.get(path);
@@ -3177,6 +3195,7 @@ export async function openProjectHistory(options: ProjectHistoryOptions): Promis
   const stopReporting = () => {
     report = undefined;
   };
+  let stopHearing: (() => void) | undefined;
   const release = await takeHistoryOwnership(
     join(options.historyRoot, projectId),
     options.ownerWaitMs ?? 5000,
@@ -3194,6 +3213,7 @@ export async function openProjectHistory(options: ProjectHistoryOptions): Promis
       join(options.historyRoot, projectId),
     );
     const engine = new Engine({ ...options, closedWindow }, projectId, blobs, opened);
+    stopHearing = () => engine.stopHearing?.();
     await engine.queue(async () => {
       await engine.start();
       engine.throwRefused();
@@ -3210,6 +3230,7 @@ export async function openProjectHistory(options: ProjectHistoryOptions): Promis
     };
   } catch (error) {
     stopReporting();
+    stopHearing?.();
     await release();
     throw error;
   }
