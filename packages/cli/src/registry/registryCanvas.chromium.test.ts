@@ -224,18 +224,22 @@ describe.runIf(executablePath)("standalone HTML capture blocks", () => {
     30_000,
   );
 
-  it.each([
+  const blocks = [
     "vfx-portal",
     "vfx-shatter",
     "vfx-liquid-glass",
     "vfx-magnetic",
     "ios26-liquid-glass",
     "macos-tahoe-liquid-glass",
-  ])("%s can draw each HTML source", async (block) => {
-    const html = readFileSync(
-      new URL(`../../../../registry/blocks/${block}/${block}.html`, import.meta.url),
-      "utf8",
-    );
+    "liquid-glass-notification",
+    "liquid-glass-widgets",
+  ];
+  it.each([
+    ...blocks.map((block) => `blocks/${block}/${block}.html`),
+    "components/filmed-screen/filmed-screen.html",
+    "components/filmed-screen/demo.html",
+  ])("%s can draw each HTML source", async (file) => {
+    const html = readFileSync(new URL(`../../../../registry/${file}`, import.meta.url), "utf8");
     const page = await browser.newPage();
     try {
       await page.setRequestInterception(true);
@@ -252,20 +256,31 @@ describe.runIf(executablePath)("standalone HTML capture blocks", () => {
         );
         return Promise.all(
           Array.from(sources, async (canvas) => {
-            const child = canvas.firstElementChild as HTMLElement;
-            child.style.background = "red";
-            const ctx = canvas.getContext("2d")!;
+            const children = canvas.querySelectorAll<HTMLElement>(":scope > *");
+            if (!children.length) return false;
+            for (const child of children) child.style.background = "red";
+            const ctx = canvas.getContext("2d");
+            if (
+              !ctx ||
+              !("drawElementImage" in ctx) ||
+              typeof ctx.drawElementImage !== "function"
+            ) {
+              throw new Error("Missing drawElementImage");
+            }
+            if (!("requestPaint" in canvas) || typeof canvas.requestPaint !== "function") {
+              throw new Error("Missing requestPaint");
+            }
             const paint = new Promise<void>((resolve) => {
               canvas.addEventListener("paint", () => resolve(), { once: true });
             });
-            (canvas as HTMLCanvasElement & { requestPaint(): void }).requestPaint();
+            canvas.requestPaint();
             await paint;
-            (
-              ctx as CanvasRenderingContext2D & {
-                drawElementImage(el: Element, x: number, y: number): void;
-              }
-            ).drawElementImage(child, 0, 0);
-            return ctx.getImageData(8, 8, 1, 1).data[3];
+            for (const child of children) {
+              ctx.clearRect(0, 0, canvas.width, canvas.height);
+              ctx.drawElementImage(child, 0, 0);
+              if (!ctx.getImageData(8, 8, 1, 1).data[3]) return false;
+            }
+            return true;
           }),
         );
       });
