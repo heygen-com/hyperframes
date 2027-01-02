@@ -180,7 +180,6 @@ function pinResolved(base: string, checked: string | null): string | null {
   return pinnedAt(base, realFilePath(base), realFilePath(checked));
 }
 
-/** `base` joined with what the real path holds below the real base; null for one outside it. */
 export function pinnedAt(base: string, realBase: string, realPath: string): string | null {
   const inside = relative(realBase, realPath);
   const escapes = inside === ".." || inside.startsWith(`..${sep}`) || isAbsolute(inside);

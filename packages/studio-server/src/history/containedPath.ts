@@ -51,7 +51,6 @@ export function folderWithin(root: string, path: string, make: boolean): string 
   return folder;
 }
 
-/** `folderWithin` for a look only, off the event loop: null where a folder is missing or a link stands in the way. */
 export async function standingFolderWithin(root: string, path: string): Promise<string | null> {
   if (!isRelativeProjectPath(path)) return null;
   let folder = await realpathOff(root);

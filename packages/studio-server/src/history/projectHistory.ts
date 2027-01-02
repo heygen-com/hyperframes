@@ -657,7 +657,6 @@ class Engine {
   /** Per path and hash an API write left, the hash of the bytes it replaced, until walked or written past. */
   overwritten = new Map<string, Map<string, string>>();
   stopHearing: (() => void) | undefined;
-  /** While the folder is looked up: the saves heard and the reads made, run in that order once it is known. */
   untilLookedUp: (() => void)[] | undefined;
   lookedUp = () => {};
   savesHeard = new Promise<void>((heard) => (this.lookedUp = heard));
@@ -934,7 +933,6 @@ class Engine {
   }
 
   realDir = "";
-  /** Listens before the folder's lookup, which a slow disk can hold: saves heard meanwhile are taken in after it. */
   async hearWrites(): Promise<void> {
     const waiting = (this.untilLookedUp = [] as (() => void)[]);
     let hear: OverwriteListener = () => {};

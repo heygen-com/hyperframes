@@ -31,14 +31,12 @@ export async function realFilePathOff(filePath: string): Promise<string> {
   }
 }
 
-/** `realFilePath` off the event loop: any failure falls back to the nearest folder that resolves, never a throw. */
 export const nearestRealPathOff = (filePath: string): Promise<string> =>
   realpathOff(filePath).catch(async () => {
     const dir = dirname(filePath);
     return dir === filePath ? filePath : join(await nearestRealPathOff(dir), basename(filePath));
   });
 
-/** `pinProjectRecord` off the event loop. */
 export async function pinProjectRecordOff(
   base: string,
   relativePath: string,

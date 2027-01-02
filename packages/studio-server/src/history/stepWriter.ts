@@ -92,7 +92,6 @@ function standingAt(
   return undefined;
 }
 
-/** `standingAt` off the event loop: only what stands there. */
 export async function standingOff(dir: string, path: string): Promise<Stats | undefined> {
   const parts = path.split("/");
   for (let depth = 1; depth <= parts.length; depth += 1) {
