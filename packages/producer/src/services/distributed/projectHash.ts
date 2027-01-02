@@ -15,8 +15,8 @@ import { createHash } from "node:crypto";
 import { join, resolve } from "node:path";
 import { isPrivateFileUnder, isStudioPrivatePath } from "@hyperframes/core/safe-path";
 import { inCredentialFolder } from "@hyperframes/parsers/private-path";
-import { isPathInside } from "../../utils/paths.js";
-import { PLAN_PROJECT_DIR_SKIP_SEGMENTS } from "./plan.js";
+import { isPathInside } from "../../utils/pathInside.js";
+import { PLAN_PROJECT_DIR_SKIP_SEGMENTS } from "./planConstants.js";
 
 // Bump when the hashed set changes so uploads cached under an older scheme are never reused.
 const SITE_ID_SCHEME = "site-v2\0";

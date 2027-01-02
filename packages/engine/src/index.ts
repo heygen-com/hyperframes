@@ -270,12 +270,6 @@ export {
   getCachedGpuEncoder,
   ENCODER_PRESETS,
   getEncoderPreset,
-  PRORES_PROFILES,
-  PRORES_PROFILE_NAMES,
-  isProresProfile,
-  type ProresProfile,
-  appendRateCapArgs,
-  keyframeIntervalToGopSize,
   HLS_MASTER_PLAYLIST,
   HLS_VIDEO_PLAYLIST,
   HLS_AUDIO_PLAYLIST,
@@ -283,6 +277,14 @@ export {
   type GpuEncoder,
   type PackageHlsOptions,
 } from "./services/chunkEncoder.js";
+export {
+  appendRateCapArgs,
+  isProresProfile,
+  keyframeIntervalToGopSize,
+  PRORES_PROFILE_NAMES,
+  PRORES_PROFILES,
+  type ProresProfile,
+} from "./services/encoderOptions.js";
 export type { EncoderOptions, EncodeResult, MuxResult } from "./services/chunkEncoder.types.js";
 
 export {
@@ -354,14 +356,16 @@ export {
   type VideoExtractionFailureRetry,
   type VideoExtractionFailureStatusClass,
   type SafeVideoExtractionSourceIdentity,
-  type VideoFrameFormat,
-  VIDEO_FRAME_FORMATS,
-  isVideoFrameFormat,
   EXTRACT_CACHE_MIN_AGE_MS,
   sdrCanvasColourFilters,
   buildVideoLayerInput,
   type VideoLayerInput,
 } from "./services/videoFrameExtractor.js";
+export {
+  VIDEO_FRAME_FORMATS,
+  isVideoFrameFormat,
+  type VideoFrameFormat,
+} from "./services/videoFrameFormats.js";
 export { qualifyVideoLayer } from "./services/videoLayerPassthrough.js";
 export { isSelfOrAncestorHidden } from "./services/mediaHidden.js";
 export {

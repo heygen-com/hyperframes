@@ -1,11 +1,6 @@
 /**
- * SDK subpath export — `@hyperframes/aws-lambda/sdk`.
- *
- * Pulled into its own subpath so consumers that only drive Lambda renders
- * (CLI, CI scripts, adopter tooling) don't pay the cost of importing
- * `./handler.js`, which transitively pulls `@sparticuz/chromium` +
- * `puppeteer-core` into the module graph. The SDK files here are
- * AWS-SDK only — safe to load in any Node environment.
+ * SDK subpath export (`@hyperframes/aws-lambda/sdk`): bundles only workspace
+ * leaf imports so consumers avoid the handler and producer renderer.
  */
 
 export { parseStateMachineArn, pinBucketOwner } from "./bucketOwner.js";

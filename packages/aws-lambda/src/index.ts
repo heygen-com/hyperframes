@@ -67,24 +67,23 @@ export {
 } from "./s3PlanV2Publisher.js";
 
 // ── Client-side SDK ─────────────────────────────────────────────────────────
-export { deploySite, type DeploySiteOptions, type SiteHandle } from "./sdk/deploySite.js";
-export {
-  renderToLambda,
-  type RenderHandle,
-  type RenderToLambdaOptions,
-} from "./sdk/renderToLambda.js";
-export {
-  getRenderProgress,
-  type GetRenderProgressOptions,
-  type RenderError,
-  type RenderProgress,
-  type RenderStatus,
-} from "./sdk/getRenderProgress.js";
 export {
   type BilledLambdaInvocation,
   computeRenderCost,
+  deploySite,
+  type DeploySiteOptions,
+  getRenderProgress,
+  type GetRenderProgressOptions,
+  InvalidConfigError,
   type RenderCost,
-} from "./sdk/costAccounting.js";
-export { InvalidConfigError, validateDistributedRenderConfig } from "./sdk/validateConfig.js";
+  type RenderError,
+  type RenderHandle,
+  renderToLambda,
+  type RenderProgress,
+  type RenderStatus,
+  type RenderToLambdaOptions,
+  type SiteHandle,
+  validateDistributedRenderConfig,
+} from "./sdk/index.js";
 // The CDK construct is exported separately via the `./cdk` subpath so
 // SDK-only consumers don't pay the `aws-cdk-lib` import cost.

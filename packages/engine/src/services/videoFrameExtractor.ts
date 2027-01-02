@@ -7,6 +7,9 @@
  */
 
 import { cpuBudget, usableCpuCount } from "./systemMemory.js";
+import type { VideoFrameFormat } from "./videoFrameFormats.js";
+
+export { type VideoFrameFormat } from "./videoFrameFormats.js";
 import { audioGroupsById, isMemberGroupHidden, isSelfOrAncestorHidden } from "./mediaHidden.js";
 import { copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, rmSync, statSync } from "fs";
 import { basename, isAbsolute, join, normalize, relative, resolve, win32 } from "path";
@@ -159,24 +162,10 @@ export interface ExtractedFrames {
   probedVideoStreamDurationSeconds?: number;
 }
 
-/**
- * The single source of truth for the source-video frame-extraction allow-list.
- * The CLI flag parser, the producer HTTP server, and the distributed-config
- * validator all validate against this same set via {@link isVideoFrameFormat}
- * so the boundaries can't drift when a new format is added.
- */
-export const VIDEO_FRAME_FORMATS = ["auto", "jpg", "png"] as const;
-export type VideoFrameFormat = (typeof VIDEO_FRAME_FORMATS)[number];
-
-/** Runtime guard for {@link VideoFrameFormat} over an untrusted value. */
 const nvdecRequested = (
   platform: NodeJS.Platform = process.platform,
   env: NodeJS.ProcessEnv = process.env,
 ) => platform === "linux" && env.PRODUCER_LINUX_NVDEC === "true";
-
-export function isVideoFrameFormat(value: unknown): value is VideoFrameFormat {
-  return typeof value === "string" && (VIDEO_FRAME_FORMATS as readonly string[]).includes(value);
-}
 
 const SLOT_EDGE_TOLERANCE_BELOW_EXPORT_SNAP_FRAMES = 1e-4;
 /**

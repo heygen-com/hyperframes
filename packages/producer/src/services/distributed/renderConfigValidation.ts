@@ -24,13 +24,10 @@ import {
   isVideoFrameFormat,
   validateEngineConfigSnapshot,
 } from "@hyperframes/engine";
-import { DISTRIBUTED_FPS, isDistributedFps } from "@hyperframes/core";
+import { DISTRIBUTED_FPS, isDistributedFps } from "@hyperframes/core/distributed-fps";
 import { type DistributedFormat } from "./shared.js";
-import {
-  type DistributedRenderConfig,
-  MAX_CHUNK_SIZE,
-  MAX_PARALLEL_CHUNKS_CEILING,
-} from "./plan.js";
+import { MAX_CHUNK_SIZE, MAX_PARALLEL_CHUNKS_CEILING } from "./planConstants.js";
+import type { DistributedRenderConfig } from "./plan.js";
 
 /**
  * `DistributedRenderConfig` minus the runtime-only fields (`logger`,
