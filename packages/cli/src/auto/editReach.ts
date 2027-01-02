@@ -188,7 +188,8 @@ const attrOf = (attrs: [string, string][], name: string) =>
 function scriptKind(attrs: [string, string][]): "script" | "module" | "rules" | "data" {
   const language = attrOf(attrs, "language");
   const said = (attrOf(attrs, "type") ?? (language ? `text/${language}` : "")).trim().toLowerCase();
-  if (!said || JS_TYPES.has(said)) return "script";
+  const essence = said.split(";", 1)[0]?.trim() ?? "";
+  if (!said || JS_TYPES.has(essence)) return "script";
   return OTHER_KINDS.get(said) ?? "data";
 }
 
