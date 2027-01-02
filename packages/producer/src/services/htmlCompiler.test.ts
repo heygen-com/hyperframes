@@ -1831,6 +1831,11 @@ describe("detectVideoPixelReads", () => {
     expect(detectVideoPixelReads(page(`<script>${code}</script>`), "/nowhere")).toBe(false);
   });
 
+  it("does not take data-src for the script's file", () => {
+    const script = `<script data-src="old.js">ctx.drawImage(video, 0, 0)</script>`;
+    expect(detectVideoPixelReads(page(script), "/nowhere")).toBe(true);
+  });
+
   it("marks the compiled page", async () => {
     const dir = mkdtempSync(join(tmpdir(), "hf-video-reads-"));
     const compiled = async (script: string) => {
