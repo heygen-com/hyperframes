@@ -183,4 +183,40 @@ describe("rebasing charge", () => {
     );
     expect(added).toEqual([4, 4, 4, 4, 4]);
   });
+
+  it("rewrites poster, xlink:href, and data-color-grading LUT paths", () => {
+    const attrs = new Map<string, string>([
+      ["poster", "../thumbs/cover.jpg"],
+      ["xlink:href", "../icons/logo.png"],
+      ["data-color-grading", JSON.stringify({ lut: { src: "../luts/warm.cube", intensity: 0.7 } })],
+    ]);
+    const stringLut = new Map<string, string>([
+      ["data-color-grading", JSON.stringify({ lut: "local.cube" })],
+    ]);
+    const untouched = new Map<string, string>([
+      ["xlink:href", "#grad"],
+      ["data-color-grading", JSON.stringify({ lut: "$sceneLut" })],
+    ]);
+    const exists = (p: string) => p === "compositions/local.cube";
+    rewriteAssetPaths(
+      [attrs, stringLut, untouched],
+      "compositions/scene.html",
+      (el, attr) => el.get(attr),
+      (el, attr, value) => {
+        el.set(attr, value);
+      },
+      exists,
+    );
+
+    expect(attrs.get("poster")).toBe("thumbs/cover.jpg");
+    expect(attrs.get("xlink:href")).toBe("icons/logo.png");
+    expect(JSON.parse(attrs.get("data-color-grading")!)).toEqual({
+      lut: { src: "luts/warm.cube", intensity: 0.7 },
+    });
+    expect(JSON.parse(stringLut.get("data-color-grading")!)).toEqual({
+      lut: "compositions/local.cube",
+    });
+    expect(untouched.get("xlink:href")).toBe("#grad");
+    expect(untouched.get("data-color-grading")).toBe(JSON.stringify({ lut: "$sceneLut" }));
+  });
 });

@@ -670,6 +670,39 @@ describe("buildSubCompositionHtml", () => {
 
     expect(html).toContain('src="assets/logo.png"');
   });
+
+  it("rebases poster, SVG xlink:href, and data-color-grading LUT paths in standalone previews", () => {
+    const dir = makeTempProject({
+      "index.html": `<!doctype html><html><head></head><body></body></html>`,
+      "assets/thumb.jpg": `jpg`,
+      "assets/icon.png": `png`,
+      "luts/film.cube": `LUT_3D_SIZE 2`,
+      "compositions/local.cube": `LUT_3D_SIZE 2`,
+      "compositions/scene.html": `<template><div data-composition-id="scene">
+        <video poster="../assets/thumb.jpg" data-color-grading='{"lut":"../luts/film.cube"}'></video>
+        <img src="../assets/icon.png" data-color-grading='{"lut":{"src":"local.cube","intensity":0.5}}' />
+        <svg><image xlink:href="../assets/icon.png" width="10" height="10" /></svg>
+      </div></template>`,
+    });
+
+    const html =
+      buildSubCompositionHtml(
+        dir,
+        "compositions/scene.html",
+        "/api/runtime.js",
+        "/api/projects/demo/preview/",
+      ) ?? "";
+
+    const { document } = parseHTML(html);
+    expect(document.querySelector("video")?.getAttribute("poster")).toBe("assets/thumb.jpg");
+    expect(document.querySelector("image")?.getAttribute("xlink:href")).toBe("assets/icon.png");
+    expect(
+      JSON.parse(document.querySelector("video")?.getAttribute("data-color-grading") || "{}"),
+    ).toEqual({ lut: "luts/film.cube" });
+    expect(
+      JSON.parse(document.querySelector("img")?.getAttribute("data-color-grading") || "{}"),
+    ).toEqual({ lut: { src: "compositions/local.cube", intensity: 0.5 } });
+  });
 });
 
 describe("hasBaseElement", () => {

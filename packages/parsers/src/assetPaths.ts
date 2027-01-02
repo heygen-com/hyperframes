@@ -18,7 +18,7 @@ export const CSS_URL_RE =
   /\burl\(\s*(["']?)((?<=")[^"\s](?:[^"]*[^"\s])?|(?<=')[^'\s](?:[^']*[^'\s])?|(?<!["'])[^)"'\s](?:[^)"']*[^)"'\s])?)\1\s*\)/g;
 
 /** Attributes that may contain relative asset paths. */
-export const PATH_ATTRS = ["src", "href"] as const;
+export const PATH_ATTRS = ["src", "href", "poster", "xlink:href"] as const;
 
 const URL_SCHEME_OF_TWO_OR_MORE_CHARS_RE = /^[a-z][a-z0-9+.-]+:/i;
 

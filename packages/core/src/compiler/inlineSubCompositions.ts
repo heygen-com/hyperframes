@@ -25,6 +25,7 @@ import {
  */
 
 import {
+  ASSET_PATH_ATTR_SELECTOR,
   rewriteAssetPath,
   rewriteAssetPaths,
   rewriteCssAssetUrls,
@@ -769,8 +770,8 @@ export function inlineSubCompositions(
     // Rewrite relative asset paths before inlining so ../foo.svg from
     // compositions/ resolves correctly when the content moves to root.
     const assetEls = innerRoot
-      ? innerRoot.querySelectorAll("[src], [href], [srcset]")
-      : contentDoc.querySelectorAll("[src], [href], [srcset]");
+      ? [innerRoot, ...innerRoot.querySelectorAll(ASSET_PATH_ATTR_SELECTOR)]
+      : contentDoc.querySelectorAll(ASSET_PATH_ATTR_SELECTOR);
     rewriteAssetPaths(
       assetEls,
       filePath,

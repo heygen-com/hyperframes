@@ -1077,15 +1077,20 @@ describe("detectRenderModeHints", () => {
     const compositionsDir = join(projectDir, "compositions");
     mkdirSync(compositionsDir, { recursive: true });
     writeFileSync(join(compositionsDir, "sibling.png"), "sibling");
+    writeFileSync(join(compositionsDir, "poster.jpg"), "poster");
+    writeFileSync(join(compositionsDir, "local.cube"), "LUT_3D_SIZE 2");
     writeFileSync(join(projectDir, "root.png"), "root");
+    writeFileSync(join(projectDir, "root.cube"), "LUT_3D_SIZE 2");
     const entryPath = join(compositionsDir, "scene.html");
     writeFileSync(
       entryPath,
       `<!doctype html><html><body>
   <div data-composition-id="scene" data-width="100" data-height="100" data-duration="1">
-    <img id="sibling" src="sibling.png" srcset="sibling.png 1x" />
+    <img id="sibling" src="sibling.png" srcset="sibling.png 1x" data-color-grading='{"lut":"local.cube"}' />
     <picture><source id="responsive" srcset="sibling.png 1x, root.png 2x"><img src="root.png"></picture>
-    <img id="root" src="root.png" />
+    <img id="root" src="root.png" data-color-grading='{"lut":"../root.cube"}' />
+    <video id="vid" poster="poster.jpg"></video>
+    <svg><image id="svg-img" xlink:href="sibling.png" width="10" height="10" /></svg>
   </div>
 </body></html>`,
     );
@@ -1103,6 +1108,20 @@ describe("detectRenderModeHints", () => {
     expect(document.querySelector("#responsive")?.getAttribute("srcset")).toBe(
       "compositions/sibling.png 1x, root.png 2x",
     );
+    expect(document.querySelector("#vid")?.getAttribute("poster")).toBe("compositions/poster.jpg");
+    expect(document.querySelector("#svg-img")?.getAttribute("xlink:href")).toBe(
+      "compositions/sibling.png",
+    );
+    expect(
+      JSON.parse(document.querySelector("#sibling")?.getAttribute("data-color-grading") || "{}"),
+    ).toEqual({
+      lut: "compositions/local.cube",
+    });
+    expect(
+      JSON.parse(document.querySelector("#root")?.getAttribute("data-color-grading") || "{}"),
+    ).toEqual({
+      lut: "root.cube",
+    });
   });
 
   it("reads the root's data-fx-chain as the composition's master chain, apart from any clip", async () => {

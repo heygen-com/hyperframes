@@ -1535,3 +1535,44 @@ it("scopes a page of 2000 svg clips and 200 mounts without testing each against 
 
   expect(checks).toBeLessThan(elements);
 });
+
+it("rebases poster, xlink:href, data-color-grading LUTs, and root-element asset paths", () => {
+  const { document } = parseHTML(
+    `<!DOCTYPE html><html><body>` +
+      `<div id="host" data-composition-id="scene" data-composition-src="compositions/scene.html"></div>` +
+      `<div id="root-media" data-composition-id="clip" data-composition-src="compositions/clip.html"></div>` +
+      `</body></html>`,
+  );
+  const hosts = [...document.querySelectorAll("[data-composition-src]")];
+  inlineSubCompositions(document, hosts, {
+    resolveHtml: (src) =>
+      src === "compositions/scene.html"
+        ? `<template><div data-composition-id="scene">` +
+          `<video src="../video.mp4" poster="../thumb.jpg" data-color-grading='{"lut":"../luts/cine.cube"}'></video>` +
+          `<hf-color-group id="g" data-color-grading='{"lut":{"src":"../luts/lane.cube","intensity":0.5}}'></hf-color-group>` +
+          `<svg><image xlink:href="../logo.png" width="10" height="10"/></svg>` +
+          `</div></template>`
+        : `<template><img data-composition-id="clip" src="../hero.png" srcset="../hero-2x.png 2x" data-color-grading='{"lut":"../luts/hero.cube"}'/></template>`,
+    parseHtml: (html) => parseHTML(html).document,
+    flattenInnerRoot: (el) => el.cloneNode(true) as Element,
+  });
+
+  const video = document.querySelector("#host video");
+  expect(video?.getAttribute("src")).toBe("video.mp4");
+  expect(video?.getAttribute("poster")).toBe("thumb.jpg");
+  expect(JSON.parse(video?.getAttribute("data-color-grading") || "{}")).toEqual({
+    lut: "luts/cine.cube",
+  });
+  const group = document.querySelector("#host hf-color-group");
+  expect(JSON.parse(group?.getAttribute("data-color-grading") || "{}")).toEqual({
+    lut: { src: "luts/lane.cube", intensity: 0.5 },
+  });
+  expect(document.querySelector("#host image")?.getAttribute("xlink:href")).toBe("logo.png");
+
+  const rootImg = document.querySelector("#root-media img");
+  expect(rootImg?.getAttribute("src")).toBe("hero.png");
+  expect(rootImg?.getAttribute("srcset")).toBe("hero-2x.png 2x");
+  expect(JSON.parse(rootImg?.getAttribute("data-color-grading") || "{}")).toEqual({
+    lut: "luts/hero.cube",
+  });
+});
