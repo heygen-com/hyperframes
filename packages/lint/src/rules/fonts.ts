@@ -5,30 +5,20 @@ import {
   FONT_ALIAS_KEYS,
   parseFontShorthand,
   resolveAliasDisplayName,
+  GENERIC_FONT_FAMILIES,
+  OS_EMOJI_FONT_FAMILIES,
 } from "@hyperframes/parsers/composition";
 import type { LintContext, HyperframeLintFinding } from "../context";
 import { isRegistrySourceFile, isRegistryInstalledFile } from "./composition";
 
+// Vendor-prefixed system-font keywords. Like `system-ui`, the engine resolves
+// these to the OS UI font — they are never installable files and must not be
+// flagged as a missing @font-face, even when a generic fallback follows them
+// (e.g. `-apple-system, system-ui, sans-serif`).
 const GENERIC_FAMILIES = new Set([
-  "serif",
-  "sans-serif",
-  "monospace",
-  "cursive",
-  "fantasy",
-  "system-ui",
-  "ui-serif",
-  "ui-sans-serif",
-  "ui-monospace",
-  "ui-rounded",
-  "math",
-  "emoji",
-  "fangsong",
-  // Vendor-prefixed system-font keywords. Like `system-ui`, the engine resolves
-  // these to the OS UI font — they are never installable files and must not be
-  // flagged as a missing @font-face, even when a generic fallback follows them
-  // (e.g. `-apple-system, system-ui, sans-serif`).
-  "-apple-system",
-  "blinkmacsystemfont",
+  ...GENERIC_FONT_FAMILIES,
+  ...OS_EMOJI_FONT_FAMILIES,
+  "noto color emoji",
   "inherit",
   "initial",
   "unset",

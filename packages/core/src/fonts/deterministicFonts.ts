@@ -7,7 +7,11 @@ import { join } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 
 import { replaceFileAtomicallyAsync } from "../atomicFile.js";
-import { fontShorthandFamilies } from "@hyperframes/parsers/composition";
+import {
+  fontShorthandFamilies,
+  GENERIC_FONT_FAMILIES,
+  OS_EMOJI_FONT_FAMILIES,
+} from "@hyperframes/parsers/composition";
 import { FONT_ALIAS_MAP, resolveAliasDisplayName } from "./aliases.js";
 import { extractSfntFace } from "./sfntNames.js";
 import { locateSystemFontVariants, SYSTEM_FONT_SIZE_LIMIT } from "./systemFontLocator.js";
@@ -49,22 +53,9 @@ type CanonicalFontSpec = {
  *
  * Lower-cased — call `normalizeFamilyName` on declared values before lookup.
  */
-export const GENERIC_FAMILIES: ReadonlySet<string> = new Set([
-  "sans-serif",
-  "serif",
-  "monospace",
-  "cursive",
-  "fantasy",
-  "system-ui",
-  "ui-sans-serif",
-  "ui-serif",
-  "ui-monospace",
-  "emoji",
-  "math",
-  "fangsong",
-  "-apple-system",
-  "blinkmacsystemfont",
-]);
+export const GENERIC_FAMILIES: ReadonlySet<string> = new Set(GENERIC_FONT_FAMILIES);
+
+const OS_EMOJI_FAMILIES: ReadonlySet<string> = new Set(OS_EMOJI_FONT_FAMILIES);
 
 // Keywords valid as a whole font-family value; they name no font.
 const CSS_WIDE_KEYWORDS: ReadonlySet<string> = new Set([
@@ -1244,10 +1235,11 @@ async function resolveOneRequestedFamily(
   declaredFamilies: () => DeclaredFontFamilies,
   fontText?: PageText,
 ): Promise<{ rules: string[] | null; originalCaseFamily: string }> {
+  const usesNotoEmoji = !options.allowSystemFontCapture && OS_EMOJI_FAMILIES.has(normalizedFamily);
   const familyRules =
     (await resolveFamilyFaceRules(
       normalizedFamily,
-      originalCaseFamily,
+      usesNotoEmoji ? "Noto Color Emoji" : originalCaseFamily,
       originalCaseFamily,
       optional,
       options,
