@@ -52,6 +52,7 @@ export {
   type SourceMutationTarget,
 } from "./helpers/sourceMutation.js";
 export { duplicateElementInHtml, type DuplicateElementResult } from "./helpers/duplicateElement.js";
+export { shiftClipTweensInHtml } from "./helpers/clipScripts.js";
 export {
   applyFileMutations,
   type AppliedFileMutation,

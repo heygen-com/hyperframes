@@ -158,7 +158,7 @@ async function finishMutation(
       ]),
     );
   const describedBefore = await describeSource(before);
-  const result = mutationResult(row, describedBefore, setup.plan);
+  const result = mutationResult(row, describedBefore, setup.plan, decision.warnings);
   if (setup.plan) return printPlan(result, json, timeline, describeSource, after, before);
   return applyAndPrint({
     setup,
@@ -200,8 +200,9 @@ async function applyAndPrint(args: {
     console.log(JSON.stringify(withMeta(args.result), null, 2));
     return;
   }
+  const warningLines = args.result.warnings.map((w) => `\nwarning: ${terminalText(w)}`).join("");
   console.log(
-    `${args.verb} ${terminalText(args.row.ref)}: ${args.row.start}-${args.row.end}s -> ${args.nextStart}-${args.nextStart + args.nextDuration}s\nreceipt: ${terminalText(receipt?.version ?? "unchanged")}`,
+    `${args.verb} ${terminalText(args.row.ref)}: ${args.row.start}-${args.row.end}s -> ${args.nextStart}-${args.nextStart + args.nextDuration}s\nreceipt: ${terminalText(receipt?.version ?? "unchanged")}${warningLines}`,
   );
 }
 
@@ -209,14 +210,19 @@ function rowsForFile(timeline: ProjectTimeline, file: string): TimelineRow[] {
   return allRows(timeline).filter((candidate) => candidate.file === file);
 }
 
-function mutationResult(row: TimelineRow, before: ProjectTimeline, planned: boolean) {
+function mutationResult(
+  row: TimelineRow,
+  before: ProjectTimeline,
+  planned: boolean,
+  extraWarnings: readonly string[] = [],
+) {
   return {
     ok: true,
     receipt: null as unknown,
     file: row.file,
     before: rowsForFile(before, row.file),
     after: [] as TimelineRow[],
-    warnings: row.warnings,
+    warnings: [...row.warnings, ...extraWarnings],
     planned,
   };
 }

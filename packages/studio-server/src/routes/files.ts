@@ -23,7 +23,12 @@ import { lstat, open, readFile, readlink, stat, type FileHandle } from "node:fs/
 import { resolve, dirname, join } from "node:path";
 import type { StudioApiAdapter } from "../types.js";
 import { isAudioFile } from "../helpers/mime.js";
-import { clipRetimesByScript, scriptQueryRoot } from "../helpers/clipScripts.js";
+import {
+  clipRetimesByScript,
+  escapeScriptEndTags,
+  inlineScripts,
+  scriptQueryRoot,
+} from "../helpers/clipScripts.js";
 import { lengthIsTimeline } from "../helpers/compositionInputs.js";
 import { createFileAtomically, replaceFileAtomically } from "@hyperframes/core/atomic-file";
 import { catchHeldRename, isWindowsHold, retryWindowsHold } from "@hyperframes/core/rename-retry";
@@ -844,8 +849,6 @@ async function updateReferences(
 
 // ── GSAP script extraction ──────────────────────────────────────────────────
 
-const escapeScriptEndTags = (code: string) => code.replace(/<\/(script)/gi, "<\\/$1");
-
 interface GsapScriptBlock {
   script: Element;
   scriptText: string;
@@ -864,13 +867,6 @@ function extractGsapScriptBlock(html: string): GsapScriptBlock | null {
   const script = findTimelineScript(inlineScripts(document));
   return script && scriptBlockOf(script);
 }
-
-const inlineScripts = (document: Document): Element[] => [
-  ...document.querySelectorAll("script:not([src])"),
-  ...Array.from(document.querySelectorAll("template")).flatMap((tmpl) =>
-    Array.from(tmpl.querySelectorAll("script:not([src])")),
-  ),
-];
 
 function timelineBlocks(first: GsapScriptBlock): GsapScriptBlock[] {
   const others = inlineScripts(first.document).filter(

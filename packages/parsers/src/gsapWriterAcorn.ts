@@ -733,6 +733,258 @@ export function tweensLeftBehind(
   return left.map(({ animation }) => animation.id);
 }
 
+export interface LeftBehindTween {
+  id: string;
+  targetSelector: string;
+  resolvedStart: number | undefined;
+  position: GsapAnimation["position"];
+  implicitPosition: boolean;
+  reason: "shared" | "relative" | "dynamic" | "timeline";
+}
+
+function rootCalleeName(node: Node): string | null {
+  let cur = node?.callee?.object;
+  while (cur?.type === "CallExpression") cur = cur.callee?.object;
+  return cur?.type === "Identifier" ? cur.name : null;
+}
+
+function isNumericLiteral(node: Node | undefined): boolean {
+  if (!node) return false;
+  if (node.type === "Literal") return typeof node.value === "number";
+  return (
+    node.type === "UnaryExpression" &&
+    (node.operator === "+" || node.operator === "-") &&
+    node.argument?.type === "Literal" &&
+    typeof node.argument.value === "number"
+  );
+}
+
+function isTimelineRepeatInit(node: Node): boolean {
+  const { callee, arguments: args } = node;
+  if (!callee || callee.type !== "MemberExpression") return false;
+  if (callee.object.name !== "gsap" || callee.property.name !== "timeline") return false;
+  const cfg = args[0];
+  if (!cfg || cfg.type !== "ObjectExpression") return false;
+  return Boolean(findPropertyNode(cfg, "repeat") || findPropertyNode(cfg, "yoyo"));
+}
+
+const TIMELINE_POS_ARG_INDEX: Record<string, number> = {
+  add: 1,
+  addLabel: 1,
+  call: 2,
+  addCallback: 2,
+  addPause: 0,
+};
+
+const TIMELINE_UNSAFE_METHODS = new Set([
+  "repeat",
+  "yoyo",
+  "duration",
+  "timeScale",
+  "shiftChildren",
+]);
+
+function isUnsafeTimelineCall(node: Node, timelineVar: string): boolean {
+  if (isTimelineRepeatInit(node)) return true;
+  if (rootCalleeName(node) !== timelineVar) return false;
+  const method = node.callee.property?.name;
+  if (typeof method !== "string") return false;
+  if (TIMELINE_UNSAFE_METHODS.has(method)) return true;
+  const posIdx = TIMELINE_POS_ARG_INDEX[method];
+  return posIdx !== undefined && !isNumericLiteral(node.arguments[posIdx]);
+}
+
+function hasUnpinnableTimelineCall(ast: Node, timelineVar: string): boolean {
+  let unsafe = false;
+  acornWalk.simple(ast, {
+    CallExpression(node: Node) {
+      if (!unsafe && isUnsafeTimelineCall(node, timelineVar)) unsafe = true;
+    },
+  });
+  return unsafe;
+}
+
+function hasApproximateDurationBefore(
+  located: ParsedGsapAcornForWrite["located"],
+  limit: number,
+): boolean {
+  for (let i = 0; i < limit; i++) {
+    const anim = located[i]!.animation;
+    if (anim.global) continue;
+    if (anim.durationUnresolved || anim.extras?.stagger !== undefined) return true;
+  }
+  return false;
+}
+
+function startChanged(was: number | undefined, now: number | undefined): boolean {
+  if (was === undefined) return false;
+  return now === undefined || Math.abs(now - was) > 0.001;
+}
+
+function otherTweenDrifted(
+  was: GsapAnimation,
+  now: GsapAnimation,
+  shiftedEarlier: boolean,
+): boolean {
+  if (startChanged(was.resolvedStart, now.resolvedStart)) return true;
+  return (
+    shiftedEarlier &&
+    was.resolvedStart === undefined &&
+    (Boolean(was.implicitPosition) || typeof was.position !== "number")
+  );
+}
+
+function firstDriftedOtherIndex(
+  before: ParsedGsapAcornForWrite["located"],
+  after: ParsedGsapAcornForWrite["located"],
+  matchEvery: (tween: GsapAnimation) => boolean,
+): number {
+  let shiftedEarlier = false;
+  for (let i = 0; i < before.length; i++) {
+    const was = before[i]!.animation;
+    const now = after[i]!.animation;
+    if (was.global) continue;
+    if (matchEvery(was)) {
+      shiftedEarlier ||= startChanged(was.resolvedStart, now.resolvedStart);
+      continue;
+    }
+    if (otherTweenDrifted(was, now, shiftedEarlier)) return i;
+  }
+  return -1;
+}
+
+function expandedOtherDrifted(
+  beforeScript: string,
+  afterScript: string,
+  matchEvery: (tween: GsapAnimation) => boolean,
+): boolean {
+  const before = readExpandedTweens(beforeScript)?.tweens ?? [];
+  const after = readExpandedTweens(afterScript)?.tweens ?? [];
+  if (before.length !== after.length) return true;
+  return before.some(({ animation: was }, i) => {
+    if (was.global || matchEvery(was)) return false;
+    return startChanged(was.resolvedStart, after[i]!.animation.resolvedStart);
+  });
+}
+
+function canPinTween(
+  before: ParsedGsapAcornForWrite["located"],
+  after: ParsedGsapAcornForWrite,
+  idx: number,
+): boolean {
+  const was = before[idx]!.animation;
+  const { call } = after.located[idx]!;
+  if (was.resolvedStart === undefined || hasApproximateDurationBefore(before, idx)) return false;
+  if (call.ancestors.some(isLoopOrForEach)) return false;
+  return !call.positionArg || fixedValueTest(after.ast, after.resolve)(call.positionArg);
+}
+
+function pinOtherClipTweens(
+  script: string,
+  shifted: string,
+  before: ParsedGsapAcornForWrite,
+  matchEvery: (tween: GsapAnimation) => boolean,
+): string | null {
+  let current = shifted;
+  for (let pass = 0; pass <= before.located.length; pass++) {
+    const after = parseGsapScriptAcornForWrite(current);
+    if (!after || after.located.length !== before.located.length) return null;
+    const idx = firstDriftedOtherIndex(before.located, after.located, matchEvery);
+    if (idx === -1) return expandedOtherDrifted(script, current, matchEvery) ? null : current;
+    if (!canPinTween(before.located, after, idx)) return null;
+    const ms = new MagicString(current);
+    overwritePosition(
+      ms,
+      after.located[idx]!.call,
+      Math.round(before.located[idx]!.animation.resolvedStart! * 1000) / 1000,
+    );
+    current = ms.toString();
+  }
+  return null;
+}
+
+function leftBehindReason(
+  was: GsapAnimation,
+  matchEvery: (tween: GsapAnimation) => boolean,
+  reverted: boolean,
+): LeftBehindTween["reason"] {
+  if (reverted) return "timeline";
+  if (!matchEvery(was)) return "shared";
+  if (was.implicitPosition || typeof was.position !== "number") return "relative";
+  return "dynamic";
+}
+
+function isTweenUnmoved(was: GsapAnimation, now: GsapAnimation, retime: ClipTweenRetime): boolean {
+  if (was.resolvedStart === undefined) return true;
+  return isLeft(was, now, wantedPlay({ start: was.resolvedStart, duration: was.duration }, retime));
+}
+
+function collectLeftBehind(
+  script: string,
+  finalScript: string,
+  retime: ClipTweenRetime,
+  matchEvery: (tween: GsapAnimation) => boolean,
+  matchSome: (tween: GsapAnimation) => boolean,
+  reverted: boolean,
+): LeftBehindTween[] {
+  const before = readExpandedTweens(script)?.tweens ?? [];
+  const after = readExpandedTweens(finalScript)?.tweens ?? [];
+  if (before.length !== after.length) return [];
+  return before.flatMap(({ animation: was }, i) => {
+    const opens = was.method === "set" && was.resolvedStart === 0;
+    if (was.global || opens || !matchSome(was) || !isTweenUnmoved(was, after[i]!.animation, retime))
+      return [];
+    return [
+      {
+        id: was.id,
+        targetSelector: was.targetSelector,
+        resolvedStart: was.resolvedStart,
+        position: was.position,
+        implicitPosition: Boolean(was.implicitPosition),
+        reason: leftBehindReason(was, matchEvery, reverted),
+      },
+    ];
+  });
+}
+
+export function shiftClipTweensSafely(
+  script: string,
+  targetSelector: string | readonly string[],
+  delta: number,
+  root?: ParentNode,
+): { script: string; leftBehind: LeftBehindTween[] } {
+  if (delta === 0) return { script, leftBehind: [] };
+  const before = parseGsapScriptAcornForWrite(script);
+  if (!before) return { script, leftBehind: [] };
+  const retime: ClipTweenRetime = { kind: "shift", targetSelector, delta };
+  const queries = new Map<string, Element[]>();
+  const matchEvery = clipTweenMatcher(targetSelector, root, queries, "every");
+  const matchSome = clipTweenMatcher(targetSelector, root, queries, "some");
+  const shifted = retimeClipTweensInScript(script, [retime], root).script;
+  let finalScript = script;
+  let reverted = false;
+  if (shifted !== script) {
+    const pinned = hasUnpinnableTimelineCall(before.ast, before.timelineVar)
+      ? null
+      : pinOtherClipTweens(script, shifted, before, matchEvery);
+    if (pinned === null) {
+      reverted = true;
+    } else {
+      const synced = syncPositionHoldsBeforeKeyframes(pinned, script);
+      finalScript = expandedOtherDrifted(script, synced, matchEvery) ? pinned : synced;
+    }
+  }
+  const leftBehind = collectLeftBehind(
+    script,
+    finalScript,
+    retime,
+    matchEvery,
+    matchSome,
+    reverted,
+  );
+  return { script: finalScript, leftBehind };
+}
+
 /** Copies each tween on `fromSelector` for `toSelector`, `delta` seconds later, in its own argument text. Exact or
  *  absent: only a tween at a number, written straight in the timeline's own block, is copied. */
 export function copyAnimationsInScript(
