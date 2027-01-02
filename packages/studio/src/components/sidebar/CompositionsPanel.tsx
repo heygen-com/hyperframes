@@ -6,10 +6,12 @@ type Props = Omit<ComponentProps<typeof CompositionsTab>, "masterCompositionPath
 
 /** The Compositions dock panel body; the root badge comes from the filtered composition list. */
 export function CompositionsPanel(props: Props) {
+  const master = resolveMasterCompositionPath(props.compositions);
   return (
     <CompositionsTab
       {...props}
-      masterCompositionPath={resolveMasterCompositionPath(props.compositions)}
+      masterCompositionPath={master}
+      previewedComposition={props.previewedComposition ?? master}
     />
   );
 }

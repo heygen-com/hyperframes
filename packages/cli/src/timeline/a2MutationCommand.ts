@@ -20,7 +20,7 @@ import {
   mutationConflict,
   publicReceipt,
   refusal,
-  rowAt,
+  compositionEndOnClockOf,
   type MutationContext,
   type MutationDecision,
   type MutationVerb,
@@ -101,10 +101,11 @@ async function prepareMutation(args: Record<string, unknown>): Promise<MutationS
     const found = resolveRef(timeline, anchorRef);
     return found.ok ? found.row : undefined;
   };
+  const duration = compositionEndOnClockOf(timeline, row);
   const parseTime = (expression: string) => {
     const parsed = parseTimeExpression(expression, {
       row,
-      duration: timeline.duration,
+      duration,
       fps: fpsFor(project.indexPath),
       resolveAnchor: anchor,
     });
@@ -131,9 +132,7 @@ async function prepareMutation(args: Record<string, unknown>): Promise<MutationS
       before,
       resolved,
       parseTime,
-      // Nested rows use the visible host clip duration as their composition bound.
-      duration:
-        row.nested && row.hostRow ? rowAt(timeline, row.hostRow).duration : timeline.duration,
+      duration,
     },
   };
 }

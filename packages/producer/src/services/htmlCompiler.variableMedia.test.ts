@@ -109,6 +109,26 @@ describe("compileForRender variable-bound media", () => {
     ]);
   });
 
+  it("chooses a bound source child before reading the video's picture and sound", async () => {
+    makeToneClip(join(projectDir, "assets", "selected.mp4"), 2);
+    const entry = join(projectDir, "child.html");
+    writeFileSync(
+      entry,
+      `<!doctype html><html><body><main data-composition-id="root" data-width="16" data-height="16">
+        <video id="v" data-start="0" data-duration="2" data-has-audio="true" data-track-index="0">
+          <source src="assets/placeholder.mp4" data-var-src="take" type="video/mp4">
+        </video>
+      </main></body></html>`,
+    );
+    const compiled = await compileForRender(projectDir, entry, projectDir, {
+      allowSystemFontCapture: false,
+      variables: { take: "assets/selected.mp4" },
+    });
+
+    expect(compiled.videos.map((video) => video.src)).toEqual(["assets/selected.mp4"]);
+    expect(compiled.audios.map((audio) => audio.src)).toEqual(["assets/selected.mp4"]);
+  });
+
   it("binds a declared default when no value is passed, and an audio element the same way", async () => {
     writeFileSync(
       join(projectDir, "audio.html"),

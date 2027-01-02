@@ -925,6 +925,7 @@ function bakeGroupTransformIntoMembers(
   groupId: string,
   members: Array<{ id: string; cx: number; cy: number }>,
   groupCenter: { cx: number; cy: number },
+  moveInMembers: { x: number; y: number },
 ): string {
   const block = extractGsapScriptBlock(html);
   if (!block) return html;
@@ -939,6 +940,8 @@ function bakeGroupTransformIntoMembers(
   for (const s of groupSets) {
     for (const [k, v] of Object.entries(s.properties)) if (typeof v === "number") gt[k] = v;
   }
+  if (gt.x !== undefined) gt.x -= moveInMembers.x;
+  if (gt.y !== undefined) gt.y -= moveInMembers.y;
   const gx = gt.x ?? 0;
   const gy = gt.y ?? 0;
   const gz = gt.z ?? 0;
@@ -3580,12 +3583,13 @@ export function registerFileRoutes(api: Hono, adapter: StudioApiAdapter): void {
     // creation-time positions), THEN strip the group's GSAP — a leftover
     // `gsap.set("#group-1")` throws "target not found" every preview run.
     let cleaned = result.html;
-    if (result.unwrappedGroupId && result.members && result.groupCenter) {
+    if (result.unwrappedGroupId && result.members && result.groupCenter && result.groupMove) {
       cleaned = bakeGroupTransformIntoMembers(
         cleaned,
         result.unwrappedGroupId,
         result.members,
         result.groupCenter,
+        result.groupMove,
       );
     }
     if (result.unwrappedGroupId) {

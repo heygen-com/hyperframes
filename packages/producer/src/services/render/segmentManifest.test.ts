@@ -182,7 +182,6 @@ describe("computeSegmentPlanHash", () => {
       HF_SHADER_POOL_TRACE: "logging",
       PRODUCER_DEBUG_SEEK_DIAGNOSTICS: "logging",
       HYPERFRAMES_DEBUG_GPU_PROBE: "logging",
-      npm_package_version: "logging",
       HF_CHROME_MEMORY_SAMPLE_MS: "memory telemetry",
       HF_CHROME_MEMORY_SAMPLER: "memory telemetry",
       HF_FAST_CAPTURE_AUTOALPHA: "retired; only warns that it is ignored",

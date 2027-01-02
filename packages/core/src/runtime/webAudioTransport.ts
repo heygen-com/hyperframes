@@ -1,3 +1,5 @@
+import { isVideoElement } from "./domRealm";
+import { LONG_SOURCE_BYTES } from "./preloadMedia";
 import { setRuntimeVolume } from "./runtimeVolume.js";
 import { wallClearTimeout, wallSetTimeout } from "./wallClock";
 import {
@@ -216,7 +218,12 @@ function isBufferSource(
   return source.sourceKind === "buffer";
 }
 
-const decodeKey = (el: HTMLMediaElement): string | null => {
+function fitsVideoDecode(response: Response) {
+  const bytes = Number(response.headers.get("content-length"));
+  return bytes > 0 && bytes < LONG_SOURCE_BYTES && !response.headers.has("content-encoding");
+}
+
+export const decodeKey = (el: HTMLMediaElement): string | null => {
   const src = el.currentSrc || el.getAttribute("src");
   if (!src) return null;
   try {
@@ -239,6 +246,7 @@ const FOLLOWED_EVENTS = ["playing", "seeked", "ratechange"] as const;
 const IDLE_SUSPEND_MS = 10000;
 const SHORT_DECODE_SECONDS = 0.25;
 const DECODE_BUDGET_BYTES = 256 * 1024 * 1024;
+const SPLIT_DECODE_BYTES = 8 * 1024 * 1024;
 const ASSUMED_CHANNELS = 2;
 const BYTES_PER_SAMPLE = 4;
 
@@ -253,6 +261,7 @@ export class WebAudioTransport {
   private _bufferCache = new Map<string, AudioBuffer>();
   private _decoding = new Map<string, Promise<AudioBuffer | null>>();
   private _pendingDecodeBytes = new Map<string, number>();
+  private _splitDecodes = new Map<string, { bytes: number; retired: boolean }>();
   private _failedSrcs = new Set<string>();
   private _mediaElementSources = new WeakMap<HTMLMediaElement, MediaElementAudioSourceNode>();
   private _handedOver = new Set<HTMLMediaElement>();
@@ -383,9 +392,13 @@ export class WebAudioTransport {
 
   /** Drops decoded audio no listed element still points at. A playing source holds its own buffer. */
   releaseDecodedExcept(els: readonly HTMLMediaElement[]): void {
+    if (!this._bufferCache.size && !this._splitDecodes.size) return;
     const live = new Set(els.map(decodeKey));
+    for (const [src, reservation] of this._splitDecodes) reservation.retired = !live.has(src);
     for (const src of [...this._bufferCache.keys()]) {
-      if (!live.has(src)) this._bufferCache.delete(src);
+      if (live.has(src)) continue;
+      this._bufferCache.delete(src);
+      this._splitDecodes.delete(src);
     }
   }
 
@@ -393,12 +406,18 @@ export class WebAudioTransport {
   decodeAudioElement(el: HTMLMediaElement): Promise<AudioBuffer | null> {
     const src = decodeKey(el);
     if (!src) return Promise.resolve(null);
+    if (isVideoElement(el) && !this.fitsDecodeBudget(el)) return Promise.resolve(null);
     const pending = this._decoding.get(src);
     if (pending) return pending;
-    this._pendingDecodeBytes.set(src, this.estimateDecodedBytes(el.duration));
+    const cached = this._bufferCache.get(src);
+    if (cached) return Promise.resolve(cached);
+    const estimate = this.estimateDecodedBytes(sourceLengthOf(el));
+    if (isVideoElement(el)) this._splitDecodes.set(src, { bytes: estimate, retired: false });
+    this._pendingDecodeBytes.set(src, estimate);
     const decoding = this.fetchAndDecode(src, el).finally(() => {
       this._decoding.delete(src);
       this._pendingDecodeBytes.delete(src);
+      if (!this._bufferCache.has(src)) this._splitDecodes.delete(src);
     });
     this._decoding.set(src, decoding);
     return decoding;
@@ -407,9 +426,29 @@ export class WebAudioTransport {
   fitsDecodeBudget(el: HTMLMediaElement): boolean {
     const src = decodeKey(el);
     if (!src) return false;
-    if (this._bufferCache.has(src) || this._decoding.has(src)) return true;
-    if (!Number.isFinite(el.duration)) return false;
-    return this.decodedBytes() + this.estimateDecodedBytes(el.duration) <= DECODE_BUDGET_BYTES;
+    if (this._bufferCache.has(src) || this._decoding.has(src))
+      return !isVideoElement(el) || this._splitDecodes.has(src);
+    const seconds = sourceLengthOf(el);
+    if (!Number.isFinite(seconds) || seconds <= 0) return false;
+    const estimate = this.estimateDecodedBytes(seconds);
+    if (isVideoElement(el) && !this.splitFits(src, estimate)) return false;
+    return this.decodedBytes() + estimate <= DECODE_BUDGET_BYTES;
+  }
+
+  private splitFits(src: string, bytes: number): boolean {
+    for (const [key, reserved] of this._splitDecodes) {
+      if (key !== src) bytes += reserved.bytes;
+    }
+    return bytes <= SPLIT_DECODE_BYTES;
+  }
+
+  private keepSplitBuffer(src: string, buffer: AudioBuffer): boolean {
+    const reservation = this._splitDecodes.get(src);
+    if (!reservation) return true;
+    const actual = buffer.length * buffer.numberOfChannels * BYTES_PER_SAMPLE;
+    if (reservation.retired || !this.splitFits(src, actual)) return false;
+    reservation.bytes = actual;
+    return true;
   }
 
   private estimateDecodedBytes(seconds: number): number {
@@ -430,7 +469,7 @@ export class WebAudioTransport {
   private async mayDecode(src: string, el: HTMLMediaElement): Promise<"read" | "unread" | null> {
     if (this._failedSrcs.has(src)) return null;
     try {
-      return await assertDecodeFits(src, el.duration);
+      return await assertDecodeFits(src, sourceLengthOf(el));
     } catch (err) {
       if (!(err instanceof AudioTooLong)) throw err;
       this._failedSrcs.add(src);
@@ -459,6 +498,10 @@ export class WebAudioTransport {
         reportMediaLoadFailure(el, "fetch", response.status);
         return null;
       }
+      if (isVideoElement(el) && !fitsVideoDecode(response)) {
+        await response.body?.cancel();
+        return null;
+      }
       return await response.arrayBuffer();
     } catch (err) {
       swallow("webAudioTransport.fetch", err);
@@ -468,7 +511,6 @@ export class WebAudioTransport {
   }
 
   private async fetchAndDecode(src: string, el: HTMLMediaElement): Promise<AudioBuffer | null> {
-    if (this._bufferCache.has(src)) return this._bufferCache.get(src)!;
     const { signal } = this._fetches;
     if (!this._ctx) return null;
     const length = await this.mayDecode(src, el);
@@ -499,13 +541,12 @@ export class WebAudioTransport {
       const audioBuffer = await this._ctx.decodeAudioData(arrayBuffer);
       if (signal.aborted) return null;
       // A file whose container timescale disagrees with its stream decodes short; its element plays it whole.
-      if (
-        Number.isFinite(el.duration) &&
-        el.duration - audioBuffer.duration > SHORT_DECODE_SECONDS
-      ) {
+      const seconds = sourceLengthOf(el);
+      if (Number.isFinite(seconds) && seconds - audioBuffer.duration > SHORT_DECODE_SECONDS) {
         this._failedSrcs.add(src);
         return null;
       }
+      if (!this.keepSplitBuffer(src, audioBuffer)) return null;
       this._bufferCache.set(src, audioBuffer);
       return audioBuffer;
     } catch (err) {
@@ -1356,6 +1397,7 @@ export class WebAudioTransport {
     this._master?.fx?.dispose();
     this._master = null;
     this._bufferCache.clear();
+    this._splitDecodes.clear();
     this._failedSrcs.clear();
     this._mediaElementSources = new WeakMap();
     this._captureOut = new WeakMap();

@@ -90,6 +90,19 @@ describe("Studio Console PreviewSeekBar", () => {
     expect(formatPreciseTime(14.05)).toBe("00:14.0");
   });
 
+  it.each(["NFC", "NFD"])("keeps accented words whole in marker labels (%s)", (form) => {
+    const markers = deriveScrubberMarkers(
+      [
+        makeElement({ id: "música_fondo".normalize(form), start: 2 }),
+        makeElement({ id: "señor-ñandú".normalize(form), start: 8 }),
+      ],
+      20,
+    );
+    expect(markers.map((marker) => marker.label)).toEqual(
+      ["Música Fondo", "Señor Ñandú"].map((label) => label.normalize(form)),
+    );
+  });
+
   it("renders chapter segments and clickable scene markers with hover tooltip", () => {
     usePlayerStore.setState({
       currentTime: 7,

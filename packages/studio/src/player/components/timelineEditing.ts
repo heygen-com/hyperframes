@@ -1,3 +1,5 @@
+import { timelinePixelsToSeconds } from "./timelineLayout";
+import { timelineSnapSeconds } from "./timelineSnapping";
 import { formatTime } from "../lib/time";
 import { promptField } from "@hyperframes/core/clip-facts";
 import { roundToCenti } from "../../utils/rounding";
@@ -102,21 +104,21 @@ export function resolveTimelineMove(
   currentRow: number,
 ): {
   start: number;
+  pointerTime: number;
   track: number;
 } {
   const scrollDeltaX = (input.currentScrollLeft ?? 0) - (input.originScrollLeft ?? 0);
-  const deltaTime =
-    (clientX - input.originClientX + scrollDeltaX) / Math.max(input.pixelsPerSecond, 1);
+  const deltaTime = timelinePixelsToSeconds(
+    clientX - input.originClientX + scrollDeltaX,
+    input.pixelsPerSecond,
+  );
   // Rows, so vertical scroll and per-row heights are the caller's problem: rows
   // have varied in height since lanes expand, and a single trackHeight can't
   // describe them.
   const trackDeltaRaw = currentRow - input.originRow;
   const deltaTrack = Math.round(trackDeltaRaw);
-  const nextStart = clamp(
-    roundToCentiseconds(input.start + deltaTime),
-    input.minStart ?? 0,
-    Math.max(0, input.maxStart),
-  );
+  const rawStart = input.start + deltaTime;
+  const bounded = (time: number) => clamp(time, input.minStart ?? 0, Math.max(0, input.maxStart));
 
   const currentTrackIndex = Math.max(0, input.trackOrder.indexOf(input.track));
   const desiredTrackIndex = currentTrackIndex + deltaTrack;
@@ -143,7 +145,8 @@ export function resolveTimelineMove(
   }
 
   return {
-    start: nextStart,
+    start: bounded(roundToCentiseconds(rawStart)),
+    pointerTime: bounded(rawStart),
     track: nextTrack,
   };
 }
@@ -162,7 +165,7 @@ export function snapKeyframePctToBeat(
 ): number {
   if (!beatTimes || beatTimes.length === 0 || el.duration <= 0) return pct;
   const t = el.start + (pct / 100) * el.duration;
-  const snapSecs = 8 / Math.max(pixelsPerSecond, 1);
+  const snapSecs = timelineSnapSeconds(pixelsPerSecond);
   let best = t;
   let bestDist = snapSecs;
   for (const bt of beatTimes) {
@@ -180,26 +183,28 @@ export function resolveTimelineResize(
   input: TimelineResizeInput,
   edge: "start" | "end",
   clientX: number,
-): { start: number; duration: number; playbackStart?: number } {
+): { start: number; duration: number; playbackStart?: number; pointerTime: number } {
   const minDuration = resolveTimelineMinDuration(input.minDuration);
-  const deltaTime = (clientX - input.originClientX) / Math.max(input.pixelsPerSecond, 1);
+  const deltaTime = timelinePixelsToSeconds(clientX - input.originClientX, input.pixelsPerSecond);
 
   if (edge === "end") {
-    const nextDuration = clamp(
-      roundToCentiseconds(input.duration + deltaTime),
-      minDuration,
-      Math.max(minDuration, input.maxEnd - input.start),
-    );
+    const rawDuration = input.duration + deltaTime;
+    const bounded = (time: number) =>
+      clamp(time, minDuration, Math.max(minDuration, input.maxEnd - input.start));
     return {
       start: input.start,
-      duration: nextDuration,
+      duration: bounded(roundToCentiseconds(rawDuration)),
+      pointerTime: input.start + bounded(rawDuration),
       playbackStart: input.playbackStart,
     };
   }
 
   const { minDelta, maxDelta } = clipStartTrimDeltaBounds(input, input.minStart, minDuration);
   const clampedDelta = clamp(deltaTime, minDelta, maxDelta);
-  return applyClipStartTrimDelta(input, clampedDelta);
+  return {
+    ...applyClipStartTrimDelta(input, clampedDelta),
+    pointerTime: input.start + clampedDelta,
+  };
 }
 
 export interface TimelinePromptElement {

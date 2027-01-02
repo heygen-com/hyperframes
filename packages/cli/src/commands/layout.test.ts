@@ -20,7 +20,7 @@ import {
 vi.mock("../utils/project.js", () => resolveProjectMock());
 vi.mock("@hyperframes/core/compiler", () => bundleToSingleHtmlFailureMock());
 
-import { createInspectCommand, parseLayoutTolerance } from "./layout.js";
+import { createInspectCommand, parseAt, parseLayoutTolerance } from "./layout.js";
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -49,6 +49,17 @@ describe("layout command deprecation (U5)", () => {
     const jsonCall = await runAndFindJsonLogCall(createInspectCommand("inspect"));
     const parsed = JSON.parse(String(jsonCall?.[0]));
     expect(parsed._meta.deprecated).toBe(true);
+  });
+});
+
+describe("parseAt", () => {
+  it("reads comma-separated seconds and leaves a missing flag unset", () => {
+    expect(parseAt("0, 1.5,90")).toEqual([0, 1.5, 90]);
+    expect(parseAt(undefined)).toBeUndefined();
+  });
+
+  it.each(["1:30", "abc", "1.5,oops", "-2", "", "1.5,,4"])("rejects --at %j", (value) => {
+    expect(() => parseAt(value)).toThrow("--at must be comma-separated times in seconds");
   });
 });
 

@@ -184,21 +184,32 @@ function findTimelineDeclarationStatement(ast: Node, timelineVar: string): Node 
 
 // ── Property splice helpers ───────────────────────────────────────────────────
 
+function trailingCommaEnd(source: string, from: number): number {
+  for (const tok of tokenizer(source.slice(from), {
+    ecmaVersion: "latest",
+    sourceType: "script",
+  })) {
+    return tok.type === tokTypes.comma ? from + tok.end : from;
+  }
+  return from;
+}
+
 /**
- * Remove a property from a properties array, handling its comma.
- * `editableProps` must be the isObjectProperty-filtered subset in source order.
+ * Remove a property from a properties/elements array, handling its comma.
+ * `allProps` must be the full list in source order (including SpreadElement)
+ * so splicing never deletes or leaves stray commas beside sibling spreads.
  */
-function removeProp(ms: MagicString, propNode: Node, editableProps: Node[]): void {
-  const idx = editableProps.indexOf(propNode);
+function removeProp(ms: MagicString, propNode: Node, allProps: Node[]): void {
+  const idx = allProps.indexOf(propNode);
   if (idx === -1) return;
-  if (editableProps.length === 1) {
-    ms.remove(propNode.start, propNode.end);
+  if (allProps.length === 1) {
+    ms.remove(propNode.start, trailingCommaEnd(ms.original, propNode.end));
   } else if (idx === 0) {
     // First prop: remove from its start to next prop start (drops trailing ", ")
-    ms.remove(editableProps[0].start, editableProps[1].start);
+    ms.remove(allProps[0].start, allProps[1].start);
   } else {
     // Non-first: remove from prev prop end to this prop end (drops leading ", ")
-    ms.remove(editableProps[idx - 1].end, propNode.end);
+    ms.remove(allProps[idx - 1].end, propNode.end);
   }
 }
 
@@ -380,6 +391,43 @@ function findInsertionPoint(parsed: ParsedGsapAcornForWrite): number | null {
   }
   if (!parsed.hasTimeline) return null;
   return tlDecl?.end ?? (parsed.ast.end as number);
+}
+
+/** Adds a statement that runs exactly once: a last tween in a loop, helper or branch moves it to the block's end. */
+function insertTimelineStatement(
+  ms: MagicString,
+  script: string,
+  parsed: ParsedGsapAcornForWrite,
+  code: string,
+): boolean {
+  const insertionPoint = findInsertionPoint(parsed);
+  if (insertionPoint === null) return false;
+  const lastTween = parsed.located.at(-1)?.call;
+  const block = lastTween && blockNamingTimeline(lastTween, parsed.timelineVar, script);
+  if (block && !block.body.includes(findEnclosingExpressionStatement(lastTween.ancestors)))
+    appendAtBlockEnd(ms, script, block, [code], lastTween.node.end);
+  else ms.appendLeft(insertionPoint, `\n${code}`);
+  return true;
+}
+
+/** The nearest block around a tween that declares or assigns its timeline: two scenes can each have their own `tl`. */
+function blockNamingTimeline(
+  tween: TweenCallInfo,
+  timelineVar: string,
+  script: string,
+): { body: Node[]; end: number } | undefined {
+  const names = (node: Node) => node && script.slice(node.start, node.end) === timelineVar;
+  return [...tween.ancestors]
+    .reverse()
+    .find(
+      ({ body }) =>
+        Array.isArray(body) &&
+        body.some(
+          ({ declarations, expression }: Node) =>
+            declarations?.some((declarator: Node) => names(declarator.id)) ||
+            names(expression?.left),
+        ),
+    );
 }
 
 /**
@@ -762,19 +810,28 @@ function indentAt(script: string, at: number): string {
   return /^[ \t]*/.exec(script.slice(script.lastIndexOf("\n", at - 1) + 1))![0];
 }
 
-/** At the end of the timeline's own block, before its return, so nothing that follows in its scope is pushed back. */
+/** At the end of the timeline's own block, before it can return, so nothing that follows in its scope is pushed back. */
 function appendAtBlockEnd(
   ms: MagicString,
   script: string,
   block: { body: Node[]; end: number },
   lines: string[],
+  after: number = block.body.at(-1)?.start ?? 0,
 ): void {
   if (lines.length === 0) return;
   const last = block.body.at(-1);
+  const exit = block.body.find((statement) => statement.start >= after && canReturn(statement));
   const indent = last ? indentAt(script, last.start) : "";
   const code = lines.map((line) => `${indent}${line}`).join("\n");
-  if (last?.type === "ReturnStatement") ms.appendLeft(last.start, `${code.trimStart()}\n${indent}`);
+  if (exit) ms.appendLeft(exit.start, `${code.trimStart()}\n${indent}`);
   else ms.appendLeft(last?.end ?? block.end, `\n${code}`);
+}
+
+function canReturn(statement: Node): boolean {
+  let found = false;
+  const ownStatements = { ...acornWalk.base, Function() {} };
+  acornWalk.simple(statement, { ReturnStatement: () => void (found = true) }, ownStatements);
+  return found;
 }
 
 /** A number shifted by `delta`; a label, as written, when the copy stays at the same time. A position relative to the
@@ -918,9 +975,7 @@ export function addAnimationToScript(
   if (globalSetPoint !== null) {
     ms.appendLeft(globalSetPoint, statementCode + "\n");
   } else {
-    const insertionPoint = findInsertionPoint(parsed);
-    if (insertionPoint === null) return { script, id: "" };
-    ms.appendLeft(insertionPoint, "\n" + statementCode);
+    if (!insertTimelineStatement(ms, script, parsed, statementCode)) return { script, id: "" };
   }
 
   const result = ms.toString();
@@ -1854,7 +1909,7 @@ export function removeKeyframeFromScript(
     return ms.toString();
   }
 
-  const allProps = (kfNode.properties ?? []).filter((p: Node) => isObjectProperty(p));
+  const allProps: Node[] = kfNode.properties ?? [];
   removeProp(ms, match.prop, allProps);
   return ms.toString();
 }
@@ -1981,7 +2036,7 @@ export function removePropertyFromAnimation(
   if (!objNode) return script;
   const propNode = findPropertyNode(objNode, property);
   if (!propNode) return script;
-  const allProps = (objNode.properties ?? []).filter((p: Node) => isObjectProperty(p));
+  const allProps: Node[] = objNode.properties ?? [];
   const ms = new MagicString(script);
   removeProp(ms, propNode, allProps);
   return ms.toString();
@@ -2212,7 +2267,7 @@ export function materializeKeyframesFromScript(
 
   const eachProp = findPropertyNode(call.varsArg, "easeEach");
   if (eachProp) {
-    const allProps = (call.varsArg.properties ?? []).filter((p: Node) => isObjectProperty(p));
+    const allProps: Node[] = call.varsArg.properties ?? [];
     removeProp(ms, eachProp, allProps);
   }
 
@@ -2286,8 +2341,6 @@ export function addAnimationWithKeyframesToScript(
 ): { script: string; id: string } {
   const parsed = parseGsapScriptAcornForWrite(script);
   if (!parsed) return { script, id: "" };
-  const insertionPoint = findInsertionPoint(parsed);
-  if (insertionPoint === null) return { script, id: "" };
 
   const sorted = [...keyframes].sort((a, b) => a.percentage - b.percentage);
   const kfObjCode = buildKeyframeObjectCode(sorted, easeEach);
@@ -2296,7 +2349,7 @@ export function addAnimationWithKeyframesToScript(
   const stmtCode = `${parsed.timelineVar}.to(${scriptJson(targetSelector)}, { ${varParts.join(", ")} }, ${valueToCode(position)});`;
 
   const ms = new MagicString(script);
-  ms.appendLeft(insertionPoint, "\n" + stmtCode);
+  if (!insertTimelineStatement(ms, script, parsed, stmtCode)) return { script, id: "" };
 
   const result = ms.toString();
   const reParsed = parseGsapScriptAcornForWrite(result);
@@ -2519,12 +2572,9 @@ export function addLabelToScript(script: string, name: string, position: number)
     return ms.toString();
   }
 
-  const insertionPoint = findInsertionPoint(parsed);
-  if (insertionPoint === null) return script;
-
   const ms = new MagicString(script);
   const labelCode = `${parsed.timelineVar}.addLabel(${scriptJson(name)}, ${valueToCode(position)});`;
-  ms.appendLeft(insertionPoint, "\n" + labelCode);
+  if (!insertTimelineStatement(ms, script, parsed, labelCode)) return script;
   return ms.toString();
 }
 
@@ -2550,8 +2600,8 @@ export function removeLabelFromScript(script: string, name: string): string {
  */
 function removePropsByKey(ms: MagicString, objNode: Node, keys: Set<string>): void {
   if (objNode?.type !== "ObjectExpression") return;
-  const allProps = (objNode.properties ?? []).filter(isObjectProperty);
-  const marked = allProps.map((p: Node) => keys.has(propKeyName(p) ?? ""));
+  const allProps: Node[] = objNode.properties ?? [];
+  const marked = allProps.map((p: Node) => isObjectProperty(p) && keys.has(propKeyName(p) ?? ""));
   let i = 0;
   while (i < allProps.length) {
     if (!marked[i]) {
@@ -2560,17 +2610,18 @@ function removePropsByKey(ms: MagicString, objNode: Node, keys: Set<string>): vo
     }
     const blockStart = i;
     while (i < allProps.length && marked[i]) i++;
-    ms.remove(...blockRemoveRange(allProps, blockStart, i));
+    ms.remove(...blockRemoveRange(ms.original, allProps, blockStart, i));
   }
 }
 
 function blockRemoveRange(
+  source: string,
   allProps: Node[],
   blockStart: number,
   blockEnd: number,
 ): [number, number] {
   if (blockStart === 0 && blockEnd === allProps.length)
-    return [allProps[0].start, allProps[allProps.length - 1].end];
+    return [allProps[0].start, trailingCommaEnd(source, allProps[allProps.length - 1].end)];
   if (blockStart === 0) return [allProps[0].start, allProps[blockEnd].start];
   return [allProps[blockStart - 1].end, allProps[blockEnd - 1].end];
 }
@@ -2612,7 +2663,7 @@ function disableArcPath(ms: MagicString, call: TweenCallInfo): boolean {
   if (!mpProp) return false;
   const { x, y } = readLastWaypointXY(mpProp.value);
   if (x === null && y === null) {
-    const allProps = (call.varsArg.properties ?? []).filter(isObjectProperty);
+    const allProps: Node[] = call.varsArg.properties ?? [];
     removeProp(ms, mpProp, allProps);
     return true;
   }
@@ -2655,18 +2706,16 @@ function enableArcPath(
   });
   const vars = call.varsArg;
   if (vars?.type !== "ObjectExpression") return false;
-  // Insert motionPath right after the opening `{` (appendRight at start+1) so the
-  // insertion point can never coincide with the end boundary of the x/y removal
-  // range. upsertProp would appendLeft at `end - 1`, which collides with a
-  // remove-range that ends at the same offset when x/y are the only props —
-  // MagicString then discards the append and the output loses everything.
-  const editable = (vars.properties ?? []).filter(isObjectProperty);
-  const survivesRemoval = editable.some((p: Node) => {
+  // Attach motionPath to the opening `{` (appendLeft at start+1) so it stays
+  // outside any removal range starting right after `{` in compact objects like `{x:100,...}`.
+  const allProps: Node[] = vars.properties ?? [];
+  const survivesRemoval = allProps.some((p: Node) => {
+    if (!isObjectProperty(p)) return true;
     const k = propKeyName(p);
     return k !== "x" && k !== "y";
   });
   const sep = survivesRemoval ? ", " : "";
-  ms.appendRight(vars.start + 1, ` motionPath: ${motionPathCode}${sep}`);
+  ms.appendLeft(vars.start + 1, ` motionPath: ${motionPathCode}${sep}`);
   stripXYFromKeyframes(ms, findPropertyNode(call.varsArg, "keyframes"));
   removePropsByKey(ms, call.varsArg, new Set(["x", "y"]));
   return true;
@@ -2699,7 +2748,7 @@ export function updateArcSegmentInScript(
   const target = locateTween(parsed, animationId);
   if (!target) return script;
 
-  const { call, animation } = target;
+  const { animation } = target;
   if (!animation.arcPath?.enabled) return script;
 
   const segments = [...animation.arcPath.segments];
@@ -2711,23 +2760,14 @@ export function updateArcSegmentInScript(
   const waypoints = extractArcWaypoints(animation);
   if (waypoints.length < 2) return script;
 
-  const motionPathCode = buildMotionPathObjectCode({
-    waypoints,
-    segments,
-    autoRotate: animation.arcPath.autoRotate,
-  });
-
-  const mpProp = findPropertyNode(call.varsArg, "motionPath");
-  if (!mpProp) return script;
-
-  const ms = new MagicString(script);
-  ms.overwrite(mpProp.value.start, mpProp.value.end, motionPathCode);
-  return ms.toString();
+  return writeMotionPathValue(script, target, waypoints, segments, animation.arcPath.autoRotate);
 }
 
 function hasCubicSegments(segments: ArcPathSegment[]): boolean {
   return segments.some((segment) => segment.cp1 != null || segment.cp2 != null);
 }
+
+const REBUILT_MOTION_PATH_KEYS = new Set(["path", "type", "curviness", "autoRotate"]);
 
 function writeMotionPathValue(
   script: string,
@@ -2738,7 +2778,9 @@ function writeMotionPathValue(
 ): string {
   const motionPath = findPropertyNode(target.call.varsArg, "motionPath");
   if (!motionPath) return script;
-  const code = buildMotionPathObjectCode({ waypoints, segments, autoRotate });
+  const isRebuilt = (key: string) => REBUILT_MOTION_PATH_KEYS.has(key);
+  const { entries: otherSettings } = preservedEntries(motionPath.value, script, isRebuilt, {});
+  const code = buildMotionPathObjectCode({ waypoints, segments, autoRotate, otherSettings });
   const ms = new MagicString(script);
   ms.overwrite(motionPath.value.start, motionPath.value.end, code);
   return ms.toString();
@@ -2907,6 +2949,16 @@ const LINEAR_RUN = new Set(["none", "linear"]);
 const PLACED_BY_TIMELINE =
   /\.(?:add|addLabel|addPause|call|repeat|yoyo|duration|timeScale)\s*\(|\b(?:repeat|yoyo)\s*:/;
 
+const placedAfter = ({ animation: a }: { animation: GsapAnimation }) =>
+  !a.global && (a.implicitPosition || typeof a.position !== "number");
+
+export function hasTimelineRelativePlacement(
+  script: string,
+  located: readonly { animation: GsapAnimation }[],
+): boolean {
+  return PLACED_BY_TIMELINE.test(script) || located.some(placedAfter);
+}
+
 /** A percentage keyframe list whose timing is known and whose run is linear, so a trim keeps its render. */
 function linearPercentageKeys(animation: GsapAnimation) {
   const data = animation.keyframes;
@@ -2946,10 +2998,7 @@ function trailingSpanTrim(animation: GsapAnimation) {
 export function trimTrailingKeyframeSpans(previous: string, script: string): string {
   if (script === previous) return script;
   const located = parseGsapScriptAcornForWrite(script)?.located ?? [];
-  // A shorter tween moves what is placed after its end ("+=", ">", no position, add/call/addLabel).
-  const placedAfter = ({ animation: a }: { animation: GsapAnimation }) =>
-    !a.global && (a.implicitPosition || typeof a.position !== "number");
-  if (PLACED_BY_TIMELINE.test(script) || located.some(placedAfter)) return script;
+  if (hasTimelineRelativePlacement(script, located)) return script;
   const trims = located.flatMap((entry) => {
     const trim = trailingSpanTrim(entry.animation);
     return trim ? [{ entry, trim }] : [];

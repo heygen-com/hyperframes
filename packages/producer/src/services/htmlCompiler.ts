@@ -96,6 +96,7 @@ import {
   insertBeforeCloseTag,
   isRuntimeFileUrl,
 } from "@hyperframes/core/compiler";
+import { isFullHtmlDocument } from "@hyperframes/core/compiler/html-document";
 import {
   createSubCompositionCheck,
   type ParsableDocumentLike,
@@ -105,6 +106,7 @@ import {
   isUnresolvedAssetPlaceholder,
   namesAnotherNetworkRoot,
   projectAssetExists,
+  assetReads,
   readProjectFile,
   readTextFile,
   resolveCompositionSrc,
@@ -965,7 +967,7 @@ async function resolveMediaDuration(
         const streaming = outcome.error instanceof StreamingPlaylistError;
         log?.warn(
           `[compile] Audio "${elementIdentity}" (${shownFile(redactUrlQueryStrings(src))}) is a ${streaming ? "streaming playlist" : "text document"}, not a media ` +
-            "file, so the element is dropped from the render. Point it at a rendered media file.",
+            "file, so a render that uses it stops. Point it at a rendered media file.",
         );
       }
       return { duration: null, resolvedPath: filePath };
@@ -1673,8 +1675,7 @@ function inlineSubCompositions(
  * silently discard all collected composition styles and scripts.
  */
 function ensureFullDocument(html: string): string {
-  const trimmed = html.trim();
-  if (/^<!DOCTYPE\s+html/i.test(trimmed) || /^<html/i.test(trimmed)) {
+  if (isFullHtmlDocument(html)) {
     const { document } = parseHTML(html);
     const root = document.documentElement;
     if (document.querySelector("head") || root?.localName !== "html") return html;
@@ -2172,6 +2173,9 @@ export async function localizeRemoteMediaSources(
   return { ...localized, html: dropBindingOnLocalizedMedia(localized.html) };
 }
 
+const VARIABLE_MEDIA_SOURCES =
+  "video[data-var-src], audio[data-var-src], video > source[data-var-src], audio > source[data-var-src]";
+
 /**
  * A bound element now holds the downloaded copy. Its `data-var-src` would make the browser set the
  * link back, giving the clip a second name and its sound a second lane.
@@ -2180,7 +2184,7 @@ function dropBindingOnLocalizedMedia(html: string): string {
   if (!html.includes("data-var-src")) return html;
   const { document } = parseHTML(html);
   let changed = false;
-  for (const el of document.querySelectorAll("video[data-var-src], audio[data-var-src]")) {
+  for (const el of document.querySelectorAll(VARIABLE_MEDIA_SOURCES)) {
     if (el.closest("[data-variable-values]")) continue;
     if (!el.getAttribute("src")?.startsWith(`${REMOTE_MEDIA_SUBDIR}/`)) continue;
     el.removeAttribute("data-var-src");
@@ -2440,6 +2444,7 @@ function projectStylesheetFontFamilies(html: string, projectDir: string): string
     if (!href || /^(?:[a-z][a-z\d+.-]*:|\/\/)/i.test(href)) continue;
     const sheet = resolve(projectDir, decodedUrlPath(href).replace(/^(?:\.?\/)+/, ""));
     if (!isPathInside(sheet, projectDir) || !existsSync(sheet)) continue;
+    assetReads.getStore()?.observe(sheet);
     for (const face of extractFontFaceBlocks(readFileSync(sheet, "utf8"))) {
       const family = /font-family\s*:\s*([^;}]+)/i
         .exec(face)?.[1]
@@ -2538,6 +2543,7 @@ type LocalFontRead = { kind: "file-backed" } | { kind: "inline"; buffer: Buffer 
 async function readLocalFont(absPath: string): Promise<LocalFontRead> {
   const chunks: Buffer[] = [];
   let totalBytes = 0;
+  assetReads.getStore()?.observe(absPath);
   for await (const chunk of createReadStream(absPath)) {
     const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
     totalBytes += buffer.length;
@@ -2830,7 +2836,7 @@ function bindVariableMediaSources(
   }
   const values = { ...declared, ...variables };
   let changed = false;
-  for (const el of document.querySelectorAll("video[data-var-src], audio[data-var-src]")) {
+  for (const el of document.querySelectorAll(VARIABLE_MEDIA_SOURCES)) {
     if (el.closest("[data-variable-values]")) continue;
     const bound = boundMediaSrc(el, values);
     if (bound === null) continue;

@@ -1,4 +1,4 @@
-import { NotMediaPayloadError, withOwnerPaths } from "@hyperframes/engine";
+import { audioFailureDiagnostics, NotMediaPayloadError, withOwnerPaths } from "@hyperframes/engine";
 import { describe, expect, it } from "vitest";
 import { sourceFailureHint } from "./sourceFailureHint.js";
 
@@ -28,6 +28,48 @@ describe("sourceFailureHint", () => {
     expect(hint).toContain("ffprobe");
     expect(hint).toContain("still being written");
     expect(hint).not.toContain("--docker");
+  });
+
+  describe("when audio failed", () => {
+    const blocked = (...reasons: string[]) =>
+      Object.assign(new Error("Render blocked by 1 correctness warning"), {
+        warnings: [
+          {
+            code: "audio_processing_failed",
+            details: {
+              audioFailures: audioFailureDiagnostics(
+                reasons.map((reason) => ({
+                  stage: "source",
+                  reason,
+                  owner: "user",
+                  retryable: false,
+                })),
+              ),
+              failureReasons: [...new Set(reasons)],
+            },
+          },
+        ],
+      });
+
+    it("says to check the path, the folder and the permissions of a file it could not find or open", () => {
+      const hint = sourceFailureHint(blocked("source_not_found"));
+      expect(hint).toContain("<audio>");
+      expect(hint).toContain("`src`");
+      expect(hint).toContain("inside the project folder");
+      expect(hint).toContain("permission to read");
+      expect(hint).not.toContain("--docker");
+    });
+
+    it("stays quiet when a track failed for another reason, or for none", () => {
+      expect(sourceFailureHint(blocked("source_not_found", "ffmpeg_failed"))).toBeNull();
+      expect(sourceFailureHint(blocked())).toBeNull();
+    });
+
+    it("counts a decoding error that comes after 16 missing tracks", () => {
+      const missing = Array.from({ length: 16 }, () => "source_not_found");
+      expect(sourceFailureHint(blocked(...missing))).not.toBeNull();
+      expect(sourceFailureHint(blocked(...missing, "invalid_media"))).toBeNull();
+    });
   });
 
   it("names a missing file and a missing URL apart", () => {

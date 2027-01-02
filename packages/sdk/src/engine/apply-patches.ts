@@ -268,6 +268,22 @@ function keepDelete(parsed: ParsedDocument, el: Element): void {
   });
 }
 
+interface SavedPosition {
+  siblingIndex: number;
+  childNodeIndex?: number;
+}
+
+/** The node to insert before. Element order wins when later edits have merged or split the text around it. */
+function nodeAtPosition(parent: Element, saved: SavedPosition): Node | null {
+  const { siblingIndex, childNodeIndex } = saved;
+  if (childNodeIndex !== undefined) {
+    const before = Array.from(parent.childNodes).slice(0, childNodeIndex);
+    const elementsBefore = before.filter((node) => node.nodeType === 1).length;
+    if (elementsBefore === siblingIndex) return parent.childNodes[childNodeIndex] ?? null;
+  }
+  return parent.children[siblingIndex] ?? null;
+}
+
 interface ApplyOptions {
   /** Keep a copy of each removed element an inline script looks up (stored deletes replayed onto a base). */
   keepScriptTargets?: boolean;
@@ -302,7 +318,7 @@ function applyOne(
       if (patch.op === "remove") {
         setElementStyles(el, { [p.prop]: null });
       } else {
-        setElementStyles(el, { [p.prop]: String(patch.value) });
+        setElementStyles(el, { [p.prop]: String(patch.value) }, patch.styleIndex);
       }
       break;
     }
@@ -367,7 +383,7 @@ function applyOne(
           keepDelete(parsed, el);
         el?.remove();
       } else if ((patch.op === "add" || patch.op === "replace") && patch.value) {
-        const v = patch.value as { html: string; parentId: string | null; siblingIndex: number };
+        const v = patch.value as { html: string; parentId: string | null } & SavedPosition;
         const parent = v.parentId
           ? findById(parsed.document, v.parentId)
           : ((parsed.document as unknown as { body: Element }).body as unknown as Element);
@@ -378,9 +394,7 @@ function applyOne(
         const node = tmp.firstElementChild;
         if (!node) return;
         if (patch.op === "replace") findById(parsed.document, p.id)?.remove();
-        const children = Array.from(parent.children);
-        const ref = children[v.siblingIndex] ?? null;
-        parent.insertBefore(node, ref);
+        parent.insertBefore(node, nodeAtPosition(parent, v));
       }
       break;
     }

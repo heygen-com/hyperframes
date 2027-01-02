@@ -230,6 +230,36 @@ describe("redactKnownPaths", () => {
     expect(redactKnownPaths("a stream at a rate", ["a"])).toBe("a stream at a rate");
   });
 
+  it("finds a name whatever its case", () => {
+    expect(redactKnownPaths("no such project: acme, ACME or ÉTÉ", ["/films/Acme", "Été"])).toBe(
+      "no such project: [path], [path] or [path]",
+    );
+  });
+
+  it("replaces the longest name first, in whatever order they are given", () => {
+    const names = ["/films/acme", "acme", "acme spring launch"];
+    const message = 'could not open "acme spring launch" (acme) in /films/acme';
+    const expected = 'could not open "[path]" ([path]) in [path]';
+    expect(redactKnownPaths(message, names)).toBe(expected);
+    expect(redactKnownPaths(message, names.toReversed())).toBe(expected);
+  });
+
+  it("redacts a name of two characters outside the Latin alphabet", () => {
+    expect(redactKnownPaths("could not open 客户", ["客户"])).toBe("could not open [path]");
+  });
+
+  it("takes special characters in a name literally", () => {
+    const name = String.raw`C++ (v1.0) [a-z]* $& ^x|y \d {2}?`;
+    expect(redactKnownPaths(`open ${name.toUpperCase()} now`, [name])).toBe("open [path] now");
+    expect(redactKnownPaths("v1x0", ["v1.0"])).toBe("v1x0");
+  });
+
+  it("accepts a name of any length, and one holding half an emoji", () => {
+    const long = "x(".repeat(500_000);
+    expect(redactKnownPaths(`open ${long} now`, [long])).toBe("open [path] now");
+    expect(redactKnownPaths("open a\ud83d\ude00", ["open a\ud83d"])).toBe("[path]\ude00");
+  });
+
   // This sits on an error path: throwing here turns a reported failure into an
   // unhandled rejection, which is what a non-Error rejection's `undefined`
   // message caused.

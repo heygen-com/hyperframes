@@ -39,7 +39,7 @@ describe.skipIf(!hasFfmpeg)("measure outputs whose name ffmpeg would read as a p
     const folder = join(root, "writer");
     mkdirSync(folder);
     const still = ["-y", "-f", "lavfi", "-i", "color=red:s=16x16", "-frames:v", "1"];
-    expect(() => ffmpegToFile(still, join(folder, "still%d.png"))).toThrow(PATTERN);
+    expect(() => ffmpegToFile(still, join(folder, "still%d.png"), [])).toThrow(PATTERN);
     expect(readdirSync(folder)).toEqual([]);
   });
 

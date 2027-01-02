@@ -329,6 +329,7 @@ export interface CheckAuditDriver {
   collectLayoutGeometry(): Promise<string>;
   captureFrame(scope?: string): Promise<string>;
   restoredFrame?(time: number): Promise<string | undefined>;
+  stillFrame?(times: number[], mustChangeAt: number[]): Promise<string | undefined>;
   framesDiffer(first: string, second: string): Promise<boolean>;
   collectSeekClock(): Promise<SeekClock[]>;
   readSceneStarts?(visitUnseen: boolean): Promise<PageSceneStarts>;
@@ -355,6 +356,7 @@ export interface CheckAuditDriver {
     time: number,
     snapshotAnnotations?: CheckAnnotationBox[],
     skipInMotion?: boolean,
+    occludedSelectors?: string[],
   ): Promise<ContrastCapture>;
   /** Craft section: text, stillness and paint at the current seek. A driver without it skips the section. */
   collectCraftFrame?(time: number): Promise<CraftFrame>;
@@ -393,6 +395,7 @@ export interface CheckBrowserResult {
   mediaCopies?: MediaCopyFacts;
   duration: number;
   layoutSamples: number[];
+  overlapSamples?: number[];
   finalFrameTime?: number;
   finalFrameSettledKeys?: string[];
   transitionSamples: number[];

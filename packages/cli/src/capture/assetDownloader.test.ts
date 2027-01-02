@@ -20,6 +20,7 @@ import {
   toStandaloneSvg,
 } from "./assetDownloader.js";
 import { CaptureDirRefusedError } from "./captureErrors.js";
+import type { CatalogedAsset } from "./assetCataloger.js";
 import type { DesignTokens } from "./types.js";
 import type { IconCandidate } from "./faviconRanker.js";
 import { CAPTURE_USER_AGENT } from "./userAgent.js";
@@ -563,6 +564,39 @@ async function testIco(): Promise<Buffer> {
   header.writeUInt32LE(22, 18);
   return Buffer.concat([header, png]);
 }
+
+describe("image names", () => {
+  afterEach(() => vi.mocked(publicRequest).mockReset());
+
+  it.each([
+    ["Our team", "our-team.png"],
+    ["Наша команда", "наша-команда.png"],
+    ["チームの写真", "チームの写真.png"],
+    ["Équipe à Paris", "équipe-à-paris.png"],
+    ["Équipe à Paris".normalize("NFD"), "équipe-à-paris.png"],
+  ])("names an image after its alt text %s", async (description, file) => {
+    const size = 64;
+    const noise = Buffer.from(
+      Uint8Array.from({ length: size * size * 3 }, (_, i) => (i * 7919 + (i >> 3) * 104729) % 251),
+    );
+    const png = await sharp(noise, { raw: { width: size, height: size, channels: 3 } })
+      .png({ compressionLevel: 0 })
+      .toBuffer();
+    mockRequest(async () => new Response(new Uint8Array(png), { status: 200 }));
+    const url = "https://site.example/i/0a1b2c3d4e5f.png";
+    const image = { url, type: "Image", contexts: ["img[src]"], description } as CatalogedAsset;
+    await withTempDir(async (dir) => {
+      const { assets } = await downloadAssets(
+        { svgs: [] } as unknown as DesignTokens,
+        dir,
+        [image],
+        [],
+      );
+      expect(assets.map((asset) => asset.localPath)).toEqual([`assets/${file}`]);
+      expect(existsSync(join(dir, "assets", file))).toBe(true);
+    });
+  });
+});
 
 describe("declared icons — keep them all, headline the bare mark", () => {
   afterEach(() => vi.mocked(publicRequest).mockReset());

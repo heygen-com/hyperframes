@@ -36,7 +36,7 @@ import {
   queryElements,
   readEveryMatch,
 } from "./editingHandles";
-import { elementGeometry } from "./editingGeometry";
+import { elementGeometryWithOffsets } from "./editingGeometry";
 import { pointerTargetsAt } from "./editingTargets";
 import { hitTestAt } from "./hitTest";
 import { layersOf } from "./editingLayers";
@@ -297,7 +297,7 @@ const HANDLERS: Handlers = {
   describe: ({ handles }) => ({ elements: describeHandles(handles) }),
   ancestors: ({ handles }) => ({ ancestors: ancestorHandles(handles) }),
   query: ({ selector }) => queryElements(selector),
-  geometry: ({ handles, children }) => elementGeometry(handles, children),
+  geometry: ({ handles, children }) => elementGeometryWithOffsets(handles, children),
   layers: ({ group, offset }) => layersOf(group, offset),
   draft: ({ drafts, chrome }) => ({
     ...drawDrafts(drafts, chrome),

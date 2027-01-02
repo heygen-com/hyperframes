@@ -6,9 +6,16 @@ description: "Add animated captions to a talking-head clip by asking, or make SR
 
 import { DocsVideo } from "/snippets/docs-video.jsx";
 
-Give it your talking-head, interview or podcast clip. You get captions timed to the words, designed cards (titles,
+To add captions to a talking-head, interview or podcast video, give the clip to your AI agent with HyperFrames, the
+free, open-source framework that turns HTML into video. You get captions timed to the words, designed cards (titles,
 quotes, numbers, lower thirds), or a tighter cut with the long pauses removed. In a script or pipeline, the free CLI
-also [makes caption files automatically](#add-captions-automatically-with-code). See the caption styles on real clips in
+also [makes caption files automatically](#add-captions-automatically-with-code).
+
+For a 3D look, the agent sets the key word behind you, between you and the background. The
+[HyperFrames Studio app](/studio-app) also has ready-made **3D captions**, big words that wrap around you as the camera
+moves, and **behind-head captions**. For a podcast with two speakers, transcribe it with
+`--engine heygen --speakers` (this needs a HyperFrames sign-in or a HeyGen API key), and the transcript marks who says
+each word. See the caption styles on real clips in
 [animated captions in HyperFrames Studio](https://hyperframes.studio/tools/animated-captions).
 
 <DocsVideo
@@ -163,6 +170,10 @@ in the editor.
 To import corrected words from a transcript file, run `hyperframes transcribe transcript.json --dir ./my-video`.
 It replaces the words in the active caption list. A copy of the list in an HTML or JavaScript comment stays unchanged.
 When you insert a word, you can leave its `id` blank. The importer gives it an unused ID so edits tied to existing words still point to them.
+
+When cutting by word with the media-use `transcript-cut.mjs` script, use zero-based indices.
+For example, `--remove-words "0,2-4"` removes the first word and the third through fifth words.
+A negative index or an incomplete range such as `0-` stops the cut with an error.
 
 ## Related topics
 

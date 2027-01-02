@@ -8,7 +8,11 @@ export function stageUnseen(live: HTMLIFrameElement | null): boolean {
   const shown = overlap(stage.getBoundingClientRect(), paneWithOwnOverlays.getBoundingClientRect());
   if (!shown) return false;
   const middle = stage.ownerDocument.elementFromPoint?.(shown.x, shown.y);
-  return !!middle && !paneWithOwnOverlays.contains(middle);
+  if (!middle || paneWithOwnOverlays.contains(middle)) return false;
+  const host = stage.closest("[data-preview-stage]");
+  return (
+    !host || middle.closest("[data-preview-overlay]")?.closest("[data-preview-stage]") !== host
+  );
 }
 
 function overlap(a: DOMRect, b: DOMRect): { x: number; y: number } | null {

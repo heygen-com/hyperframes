@@ -7,7 +7,7 @@ import {
   readFileSync,
   realpathSync,
 } from "node:fs";
-import { readdir, rmdir } from "node:fs/promises";
+import { lstat, readdir, rmdir } from "node:fs/promises";
 import { basename, dirname, join, relative, sep } from "node:path";
 import { unchangedFile } from "@hyperframes/core/file-id";
 import { canNameFiles, fileNames } from "../helpers/fileReferences.js";
@@ -71,13 +71,13 @@ function fileLeftIn(dir: string, at: string, deleted: ReadonlySet<string>): stri
 }
 
 /** What took a removed path's place, dating its removal: an entry at the path, or a file at a folder above it. */
-export function standingAt(dir: string, path: string): { at: string; stat: Stats } | undefined;
-export function standingAt(
+function standingAt(dir: string, path: string): { at: string; stat: Stats } | undefined;
+function standingAt(
   dir: string,
   path: string,
   exact: true,
 ): { at: string; stat: BigIntStats } | undefined;
-export function standingAt(
+function standingAt(
   dir: string,
   path: string,
   exact = false,
@@ -88,6 +88,18 @@ export function standingAt(
     const stat = lstatSync(join(dir, at), { throwIfNoEntry: false, bigint: exact });
     if (!stat) return undefined;
     if (at === path || !stat.isDirectory()) return { at, stat };
+  }
+  return undefined;
+}
+
+export async function standingOff(dir: string, path: string): Promise<Stats | undefined> {
+  const parts = path.split("/");
+  for (let depth = 1; depth <= parts.length; depth += 1) {
+    const stat = await lstat(join(dir, ...parts.slice(0, depth))).catch((error: unknown) => {
+      if (isMissingFolder(error)) return undefined;
+      throw error;
+    });
+    if (!stat || depth === parts.length || !stat.isDirectory()) return stat;
   }
   return undefined;
 }

@@ -816,17 +816,11 @@
       tl.addLabel("empty", T_EMPTY);
       // fromTo: the start is fixed, not whatever warmGpu last left in S.t when the tween first renders.
       tl.fromTo(S, { t: 0 }, { t: DUR, duration: DUR, ease: "none" }, 0);
-      tl.eventCallback("onUpdate", () => renderAt(S.t));
+      const repaint = () => renderAt(S.t);
+      tl.eventCallback("onUpdate", repaint);
 
-      /* Studio's player seeks with GSAP events suppressed and dispatches an
-         hf-seek CustomEvent instead - re-sync and repaint so the stage follows. */
-      window.addEventListener("hf-seek", function (event) {
-        const d = event && event.detail;
-        if (d && typeof d.time === "number")
-          tl.totalTime(Math.min(d.time, tl.totalDuration()), true);
-        const fn = tl.eventCallback("onUpdate");
-        if (fn) fn();
-      });
+      // A suppressed seek already placed the clip. The event carries film time, not clip time.
+      window.addEventListener("hf-seek", repaint);
       window.__timelines["cuboid-carousel"] = tl;
 
       renderAt(0);

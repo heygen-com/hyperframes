@@ -459,6 +459,66 @@ describe("GSAP rules", () => {
     expect(finding?.message).toContain("blank/white video");
   });
 
+  it.each([
+    ["width:150px;height:40px;margin:auto auto 0", false],
+    ["height:40px", false],
+    ["width:960px", false],
+    ["width:961px", true],
+    ["width:1440px;height:720px", false],
+    ["width:1900px;height:1060px;margin:auto", true],
+    ["width:1919px;height:1080px", true],
+    ["width:1800px", true],
+    ["width:150px;height:var(--height)", true],
+    ["width:150px;height:40px;margin:auto;box-shadow:0 0 0 2000px white", true],
+    ["width:150px;height:40px;margin:auto;-webkit-box-shadow:0 0 0 2000px white", true],
+    ["width:150px;height:40px;margin:auto;outline:2000px solid white", true],
+    ["width:1080px;height:1920px;margin:auto;rotate:90deg", true],
+    ["width:150px;height:40px;rotate:45deg", true],
+    ["width:150px;height:40px;translate:10px", true],
+    ["width:1920px;height:1080px", true],
+    ["width:100%;height:100%", true],
+    ["width:960px;transform:scale(2)", true],
+    ["width:150px;min-width:100%", true],
+    ["width:150px;width:100%", true],
+    ["width:150px;all:unset;position:fixed;inset:0;background:white", true],
+  ] as const)("checks the flash against the frame for %s", async (size, warns) => {
+    const result = await lintHyperframeHtml(`
+<html><body data-composition-id="c1" data-width="1920" data-height="1080">
+  <div id="flash" style="position:fixed;inset:0;background:#fff;${size}"></div>
+  <script>
+    const tl = gsap.timeline({ paused: true });
+    tl.to("#flash", { opacity: 1, duration: 0.08 }, 7.92);
+    tl.to("#flash", { opacity: 0, duration: 0.18 }, 8);
+  </script>
+</body></html>`);
+    expect(result.findings.some((f) => f.code === "gsap_fullscreen_overlay_starts_visible")).toBe(
+      warns,
+    );
+  });
+
+  it.each([
+    [".flash { width:1900px; height:1060px; margin:auto }", true],
+    [".flash { width:1800px }", true],
+    [".flash { width:150px } .flash.other { width:100% }", false],
+    [".flash { width:150px } .flash.full { width:100% }", true],
+    [".flash { width:100%; .caption { height:40px } }", true],
+    [".flash { width:100% } @media print { .flash { height:40px } }", true],
+  ] as const)("checks which sizing rules apply to the flash for %s", async (css, warns) => {
+    const result = await lintHyperframeHtml(`
+<html><body data-composition-id="c1" data-width="1920" data-height="1080">
+  <style>${css}</style>
+  <div id="flash" class="flash full" style="position:fixed;inset:0;background:white"></div>
+  <script>
+    const tl = gsap.timeline({ paused: true });
+    tl.to("#flash", { opacity: 1, duration: 0.08 }, 7.92);
+    tl.to("#flash", { opacity: 0, duration: 0.18 }, 8);
+  </script>
+</body></html>`);
+    expect(result.findings.some((f) => f.code === "gsap_fullscreen_overlay_starts_visible")).toBe(
+      warns,
+    );
+  });
+
   it("does not error when a full-frame transition flash is initially hidden", async () => {
     const html = `
 <html><body data-composition-id="c1" data-width="1920" data-height="1080">
@@ -576,6 +636,37 @@ describe("GSAP rules", () => {
     );
     expect(finding).toBeDefined();
     expect(finding?.selector).toBe(".tr-flash");
+  });
+
+  it.each([
+    [
+      "the line above the rule that hides it",
+      `/* hidden until the cut */ .tr-flash { opacity: 0; }`,
+      false,
+    ],
+    ["part of the rule that hides it", `.tr-flash { /* fades in */ opacity: 0; }`, false],
+    ["the opacity itself", `.tr-flash { /* opacity: 0; */ z-index: 990; }`, true],
+    ["a brace", `/* } */ .tr-flash { opacity: 0; }`, false],
+  ])("reads a full-frame flash's CSS when a comment covers %s", async (_where, css, reported) => {
+    const html = `
+<html><body data-composition-id="c1" data-width="1920" data-height="1080">
+  <style>
+    .tr-flash { position: fixed; inset: 0; background: #fff; }
+    ${css}
+  </style>
+  <div id="tr-flash-1" class="tr-flash"></div>
+  <script src="https://cdn.jsdelivr.net/npm/gsap@3.12.5/dist/gsap.min.js"></script>
+  <script>
+    window.__timelines = window.__timelines || {};
+    const tl = gsap.timeline({ paused: true });
+    tl.to(".tr-flash", { opacity: 1, duration: 0.08 }, 7.92);
+    tl.to(".tr-flash", { opacity: 0, duration: 0.18 }, 8.00);
+    window.__timelines["c1"] = tl;
+  </script>
+</body></html>`;
+    const result = await lintHyperframeHtml(html);
+    const codes = result.findings.map((f) => f.code);
+    expect(codes.includes("gsap_fullscreen_overlay_starts_visible")).toBe(reported);
   });
 
   it("does NOT error when GSAP animates opacity on a clip element", async () => {
@@ -792,6 +883,32 @@ describe("GSAP rules", () => {
     expect(finding?.selector).toBe("#title");
     expect(finding?.fixHint).toMatch(/fromTo/);
     expect(finding?.fixHint).toMatch(/xPercent/);
+  });
+
+  it.each([
+    ["style block", "text-transform: uppercase; transform: translate(-50%, -50%)", ""],
+    ["inline style", "", "text-transform: uppercase; transform: translate(-50%, -50%)"],
+    ["prefixed transform", "text-transform: uppercase; -webkit-transform: translateX(-50%)", ""],
+  ])("finds the CSS transform after a text-transform in a %s", async (_name, css, inline) => {
+    const html = `
+<html><body>
+  <div id="root" data-composition-id="c1" data-width="1920" data-height="1080">
+    <div id="title" style="${inline}">Hello</div>
+  </div>
+  <style>
+    #title { ${css} }
+  </style>
+  <script>
+    window.__timelines = window.__timelines || {};
+    const tl = gsap.timeline({ paused: true });
+    tl.to("#title", { x: 100, duration: 0.4 }, 0.5);
+    window.__timelines["c1"] = tl;
+  </script>
+</body></html>`;
+    const result = await lintHyperframeHtml(html);
+    const finding = result.findings.find((f) => f.code === "gsap_css_transform_conflict");
+    expect(finding?.selector).toBe("#title");
+    expect(finding?.message).toContain("transform: translate");
   });
 
   it("warns for every selector of a comma list with a CSS scale transform, not only the last", async () => {
@@ -2099,6 +2216,32 @@ describe("GSAP rules", () => {
     expect(finding).toBeDefined();
   });
 
+  it.each([
+    ["fill-opacity: 0", ""],
+    ["stroke-opacity: 0", ""],
+    ["--panel-opacity: 0", ""],
+    ["", "fill-opacity: 0"],
+  ])("accepts a fade from opacity 0 when only another opacity is 0 (%s%s)", async (css, inline) => {
+    const html = `
+<html><body>
+  <div data-composition-id="c1" data-width="1920" data-height="1080">
+    <svg viewBox="0 0 10 10"><path id="mark" d="M0 0L9 9" style="${inline}" /></svg>
+  </div>
+  <style>
+    #mark { stroke: #fff; ${css} }
+  </style>
+  <script>
+    window.__timelines = window.__timelines || {};
+    const tl = gsap.timeline({ paused: true });
+    tl.from("#mark", { opacity: 0, duration: 0.5 }, 0.2);
+    window.__timelines["c1"] = tl;
+  </script>
+</body></html>`;
+    const result = await lintHyperframeHtml(html);
+    const finding = result.findings.find((f) => f.code === "gsap_from_opacity_noop");
+    expect(finding).toBeUndefined();
+  });
+
   it("errors when a style block's LAST declaration is opacity:0 without a semicolon", async () => {
     const html = `
 <html><body>
@@ -3265,6 +3408,29 @@ describe("SVG draw-on rules", () => {
     const finding = result.findings.find((f) => f.code === "svg_drawon_css_dasharray_conflict");
     expect(finding).toBeDefined();
     expect(finding?.severity).toBe("error");
+  });
+
+  it("svg_drawon_css_dasharray_conflict: flags the trick when the CSS rule has a comment above it", async () => {
+    const html = `
+<html><body>
+  <style>
+    /* dashed guide */
+    #line { stroke: #fff; stroke-dasharray: 10 10; }
+  </style>
+  <div data-composition-id="c1" data-width="1080" data-height="1920">
+    <svg><path id="line" d="M 210 410 L 540 960"/></svg>
+  </div>
+  <script>
+    window.__timelines = window.__timelines || {};
+    const tl = gsap.timeline({ paused: true });
+    tl.set("#line", { strokeDasharray: 641.4, strokeDashoffset: 641.4 }, 0);
+    tl.to("#line", { strokeDashoffset: 0, duration: 1.2 }, 1);
+    window.__timelines["c1"] = tl;
+  </script>
+</body></html>`;
+    const result = await lintHyperframeHtml(html);
+    const finding = result.findings.find((f) => f.code === "svg_drawon_css_dasharray_conflict");
+    expect(finding).toBeDefined();
   });
 
   it("svg_drawon_css_dasharray_conflict: flags a quoted-selector write over an inline multi-component dash", async () => {

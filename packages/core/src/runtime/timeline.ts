@@ -1,4 +1,5 @@
 import { authoredTrack } from "@hyperframes/parsers/timeline-lanes";
+import { capitalizeWords } from "../utils/capitalizeWords";
 import { sourceLengthOf } from "./sourceLength";
 import type {
   RuntimeTimelineClip,
@@ -224,8 +225,6 @@ function textPreview(node: Element): string | null {
   return graphemes.length > 32 ? `${graphemes.slice(0, 31).join("")}...` : text;
 }
 
-const UNICODE_WORD_START_LETTER = /(?<![\p{L}\p{M}\p{N}])\p{L}/gu;
-
 function humanizeTimelineToken(value: string): string {
   const normalized = value
     .replace(/\.[^.]+$/i, "")
@@ -233,7 +232,7 @@ function humanizeTimelineToken(value: string): string {
     .replace(/\s+/g, " ")
     .trim();
   if (!normalized) return value;
-  return normalized.replace(UNICODE_WORD_START_LETTER, (char) => char.toUpperCase());
+  return capitalizeWords(normalized);
 }
 
 function authoredCompositionId(node: Element): string | null {

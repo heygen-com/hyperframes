@@ -15,7 +15,7 @@ import {
   createStudioApi,
   openProjectHistory,
   type StudioApiAdapter,
-} from "@hyperframes/studio-server";
+} from "../../studio-server/src/index";
 import { studioFileContentVersion } from "./utils/studioFileVersion";
 import {
   flushStudioPendingEdits,
@@ -30,6 +30,13 @@ import {
   type ExternalFileChangeCoordinatorHandle,
   type TimelineElement,
 } from "./index";
+
+// The file `check` and `render` read beside the history. Nothing here reads it, and its lock and forced writes are most
+// of this file's disk work: on a busy Windows runner they can run the undo test past its time limit.
+vi.mock(import("../../studio-server/src/history/videoState"), async (load) => ({
+  ...(await load()),
+  writeHistoryState: async () => {},
+}));
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 

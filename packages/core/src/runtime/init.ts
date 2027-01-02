@@ -140,6 +140,7 @@ import {
 import {
   forceDispatchSeekEvent,
   dropPendingSeeks,
+  pendingSeekHolds,
   registerSeekCompletion,
   waitForSeekCompletion,
 } from "./adapters/seek-dispatch";
@@ -264,7 +265,7 @@ import {
 } from "./captureMotionBlur";
 import { TransportClock } from "./clock";
 import { WebAudioTransport } from "./webAudioTransport";
-import { decodesFirst } from "./decodesFirst";
+import { adjacentVideoSplits, decodesFirst } from "./decodesFirst";
 import { watchAudioLoadErrors } from "./mediaLoadFailure";
 import {
   classifyWebAudioMediaRoute,
@@ -615,7 +616,7 @@ function pageAnimationsForOnePass(): () => Animation[] {
   return () => (list ??= document.getAnimations());
 }
 
-// A `<video>` joins only for a gain `el.volume` cannot express or a root master chain: capture is a one-way door.
+// These elements need the graph even without a split.
 const joinsWebAudio = (el: Element): el is HTMLMediaElement =>
   isAudioElement(el) ||
   (isVideoElement(el) &&
@@ -628,21 +629,18 @@ const joinsWebAudio = (el: Element): el is HTMLMediaElement =>
       masterChain: readMasterFxChain(el.ownerDocument),
     }));
 const WEB_AUDIO_MEDIA = "audio[data-start], video[data-start]";
+const timedMediaIn = (root: ParentNode) =>
+  Array.from(root.querySelectorAll(WEB_AUDIO_MEDIA)).filter(isMediaElement);
 const ADAPTERS_PAINTING_CANVAS_ON_HF_SEEK: ReadonlySet<string> = new Set(["three", "typegpu"]);
 
 const listedCopyKeys = new WeakMap<HTMLMediaElement, string>();
 const parentCopies = (layered: ReturnType<typeof parentCopyLayers>) => {
   const mastered = Boolean(readMasterFxChain(document));
-  return layered(Array.from(document.querySelectorAll(WEB_AUDIO_MEDIA)).filter(isMediaElement)).map(
-    ({ el, copy }) => {
-      listedCopyKeys.set(el, parentCopyKey(copy));
-      return mastered ? { ...copy, mastered } : copy;
-    },
-  );
+  return layered(timedMediaIn(document)).map(({ el, copy }) => {
+    listedCopyKeys.set(el, parentCopyKey(copy));
+    return mastered ? { ...copy, mastered } : copy;
+  });
 };
-
-const webAudioMediaIn = (root: ParentNode): HTMLMediaElement[] =>
-  Array.from(root.querySelectorAll(WEB_AUDIO_MEDIA)).filter(joinsWebAudio);
 
 /** Studio's lazy images in `root` load now: a hidden clip has no layout box, so lazy ones would never fetch. */
 function loadPreviewImagesIn(root: Element): void {
@@ -760,6 +758,22 @@ export function initSandboxRuntimeModular(): void {
   const clock = new TransportClock();
   state.transportClock = clock;
   const webAudio = new WebAudioTransport();
+  const splitVideos = new WeakMap<HTMLMediaElement, HTMLVideoElement>();
+  const deferredSplits = new WeakSet<HTMLMediaElement>();
+  const webAudioMediaIn = (root: ParentNode) => {
+    const media = timedMediaIn(root);
+    // A replaced source must leave the budget before its replacement is evaluated.
+    if (root === document) webAudio.releaseDecodedExcept(media);
+    for (const el of media) deferredSplits.delete(el);
+    const splits =
+      state.playbackRate === 1 ? adjacentVideoSplits(media, webAudio, deferredSplits) : null;
+    return media.filter((el) => {
+      const source = splits?.get(el);
+      if (source) splitVideos.set(el, source);
+      else splitVideos.delete(el);
+      return splitVideos.has(el) || joinsWebAudio(el);
+    });
+  };
   let webAudioOpened: boolean | null = null;
   const openWebAudio = () => (webAudioOpened ??= webAudio.open());
   window.__hf = window.__hf || {};
@@ -2997,7 +3011,9 @@ export function initSandboxRuntimeModular(): void {
 
   const onMediaLoadedMetadataForRoute = (event: Event) => {
     const target = event.currentTarget;
-    if (isMediaElement(target)) reportWebAudioRoute(target);
+    if (!isMediaElement(target)) return;
+    reportWebAudioRoute(target);
+    if (deferredSplits.has(target)) joinDeferredSplit(target);
   };
 
   const unbindMedia = (mediaEl: HTMLMediaElement) => {
@@ -3198,7 +3214,7 @@ export function initSandboxRuntimeModular(): void {
   const affectsAudio = (el: Element): boolean =>
     isMediaElement(el) &&
     el.hasAttribute("data-start") &&
-    (joinsWebAudio(el) || webAudio.routesElement(el));
+    (joinsWebAudio(el) || splitVideos.has(el) || webAudio.routesElement(el));
   const nodeAffectsAudio = (node: Element): boolean =>
     affectsAudio(node) || Array.from(node.querySelectorAll(WEB_AUDIO_MEDIA)).some(affectsAudio);
 
@@ -5250,6 +5266,7 @@ export function initSandboxRuntimeModular(): void {
     const pageAnimations = seekTimelineAndAdapters(state.currentTime);
     runAdapters("pause", 0, pageAnimations);
     runAdapters("play");
+    webAudio.releaseDecodedExcept(timedMediaIn(document));
     const clips = hosts.flatMap(webAudioMediaIn);
     const mayRoute =
       clips.length > 0 && !state.nativeMediaSyncDisabled && !state.webAudioMediaDisabled;
@@ -6359,10 +6376,12 @@ export function initSandboxRuntimeModular(): void {
     });
   }
   window.__hfWaitForSeekCompletion = waitForFinalFrame;
+  window.__hfPendingSeekHolds = pendingSeekHolds;
   runtimeCleanupCallbacks.push(() => {
     deferredGpuSeekTime = null;
     if (window.__hfWaitForSeekCompletion === waitForFinalFrame) {
       delete window.__hfWaitForSeekCompletion;
+      delete window.__hfPendingSeekHolds;
     }
   });
   installRuntimeErrorDiagnostics();
@@ -7156,6 +7175,15 @@ export function initSandboxRuntimeModular(): void {
     }
     return false;
   };
+  const bufferedAtPlayhead = (el: HTMLMediaElement): number => {
+    const t = el.currentTime;
+    let end = -1;
+    for (let i = 0; i < el.buffered.length; i++) {
+      if (el.buffered.start(i) <= t && el.buffered.end(i) >= t)
+        end = Math.max(end, el.buffered.end(i));
+    }
+    return end;
+  };
 
   const WAKE_A_CLIP_SUSPENDED_WITH_DATA_AHEAD_AFTER_MS = 500;
   const A_SEEK_HANGS_AFTER_MS = 4000;
@@ -7171,9 +7199,7 @@ export function initSandboxRuntimeModular(): void {
   const holdsWithoutData = new WeakMap<HTMLMediaElement, HoldWithoutData>();
   const stoppedReceivingData = (el: HTMLMediaElement): boolean => {
     const now = performance.now();
-    let buffered = 0;
-    for (let i = 0; i < el.buffered.length; i++)
-      buffered += el.buffered.end(i) - el.buffered.start(i);
+    const buffered = bufferedAtPlayhead(el);
     const hold = holdsWithoutData.get(el);
     const heldLastTick =
       hold !== undefined &&
@@ -7306,7 +7332,7 @@ export function initSandboxRuntimeModular(): void {
               !stillStandsIn(el) &&
               !(el.defaultMuted && playsItsFileUntilCopy(el)) &&
               !pausedFrames.retained(el) &&
-              !webAudio.ownsElement(el),
+              (isVideoElement(el) || !webAudio.ownsElement(el)),
           )
           .map(({ el }) => el);
 
@@ -7590,6 +7616,37 @@ export function initSandboxRuntimeModular(): void {
       later.gen,
     );
   };
+  const joinDeferredSplit = (target: HTMLMediaElement) => {
+    const parent = target.parentElement;
+    if (
+      !parent?.isConnected ||
+      !clock.isPlaying() ||
+      state.playbackRate !== 1 ||
+      state.nativeMediaSyncDisabled ||
+      state.webAudioMediaDisabled
+    )
+      return;
+    const siblings = timedMediaIn(parent).filter((el) => el.parentElement === parent);
+    const splits = adjacentVideoSplits(siblings, webAudio);
+    if (!splits.has(target)) return;
+    const clips: HTMLMediaElement[] = [];
+    const gen = webAudio.currentGeneration();
+    for (const [el, source] of splits) {
+      if (!deferredSplits.delete(el)) continue;
+      splitVideos.set(el, source);
+      if (laterWebAudio.gen === gen && laterWebAudio.clips.some((clip) => clip.el === el)) continue;
+      clips.push(el);
+    }
+    if (clips.length && openWebAudio()) scheduleWebAudioFor(clips, gen);
+  };
+  // Gain or effects can capture a clip even before normal speed makes a split eligible.
+  const videoCaptures = new WeakMap<
+    HTMLMediaElement,
+    {
+      gen: number;
+      capture: Promise<boolean>;
+    }
+  >();
   // Within one play generation, so a clip added mid-play joins the mix without restarting it.
   const scheduleWebAudioFor = (clips: HTMLMediaElement[], gen: number) => {
     if (laterWebAudio.gen !== gen) laterWebAudio = { gen, clips: [] };
@@ -7631,24 +7688,37 @@ export function initSandboxRuntimeModular(): void {
       // The cross-origin verdict's BEST outcome is decode, since a CDN that
       // sends `Access-Control-Allow-Origin` (the author just never wrote the
       // `crossorigin` attribute) decodes fine and keeps the whole FX graph.
+      const splitSource = splitVideos.get(rawEl);
+      const existing = videoCaptures.get(rawEl);
       const capture =
-        route.kind === "web-audio"
-          ? webAudio.scheduleMediaElementPlayback(
-              rawEl,
-              compStart,
-              mediaStart,
-              clock.now(),
-              vol,
-              gen,
-              state.playbackRate,
-              clipDuration,
-            )
-          : Promise.resolve(null);
+        existing?.gen === gen
+          ? existing.capture
+          : route.kind === "web-audio"
+            ? webAudio.scheduleMediaElementPlayback(
+                rawEl,
+                compStart,
+                mediaStart,
+                clock.now(),
+                vol,
+                gen,
+                state.playbackRate,
+                clipDuration,
+              )
+            : Promise.resolve(null);
+      if (isVideoElement(rawEl) && !splitSource)
+        videoCaptures.set(rawEl, { gen, capture: capture.then(Boolean) });
+      else videoCaptures.delete(rawEl);
       void capture.then((scheduled) => {
         const replacedByNewerPass = gen !== webAudio.currentGeneration();
-        if (scheduled && state.playbackRate === 1 && decodesFirst(rawEl, webAudio)) {
-          void webAudio.decodeAudioElement(rawEl).then(async (buffer) => {
-            if (!buffer || !clock.isPlaying() || gen !== webAudio.currentGeneration()) return;
+        if (scheduled && state.playbackRate === 1 && decodesFirst(rawEl, webAudio, splitSource)) {
+          void webAudio.decodeAudioElement(splitSource ?? rawEl).then(async (buffer) => {
+            if (
+              !buffer ||
+              !clock.isPlaying() ||
+              state.playbackRate !== 1 ||
+              gen !== webAudio.currentGeneration()
+            )
+              return;
             const played = await webAudio.schedulePlayback(
               rawEl,
               buffer,
@@ -7716,15 +7786,19 @@ export function initSandboxRuntimeModular(): void {
   // rescaled in place; but a bounded source's window was baked into start()'s
   // duration at its prior rate and can't be rescaled, so when one is active we
   // stopAll()+reschedule at the new rate to keep trimmed clips ending on time.
+  const resumingVideoSplits = () =>
+    state.playbackRate === 1 && webAudioMediaIn(document).some((el) => splitVideos.has(el));
   function applyWebAudioRate() {
     const changed = webAudio.setRate(state.playbackRate);
     if (
       changed &&
       !state.nativeMediaSyncDisabled &&
       !state.webAudioMediaDisabled &&
-      webAudioOpened === true &&
       clock.isPlaying() &&
-      (webAudio.hasBoundedActiveSources() || webAudio.hasHandedOverSources())
+      (webAudio.hasBoundedActiveSources() ||
+        webAudio.hasHandedOverSources() ||
+        resumingVideoSplits()) &&
+      openWebAudio()
     ) {
       webAudio.stopAll();
       scheduleWebAudioForActiveClips();
@@ -7780,10 +7854,14 @@ export function initSandboxRuntimeModular(): void {
         if (isMediaElement(el) && !el.paused) el.pause();
       }
     },
-    onSeek: (timeSeconds, seekMode) => {
+    onSeek: (timeSeconds, seekMode, keepPlaying) => {
       // The parent's clock was anchored before the seek; it re-posts one once its buffers start again.
       state.parentAudioClock = null;
-      player.seek(timeSeconds, { seekMode });
+      const landing = quantizeTimeToFrame(timeSeconds, state.canonicalFps);
+      player.seek(timeSeconds, {
+        seekMode,
+        keepPlaying: keepPlaying && Math.max(timeSeconds, landing) < clock.getStopTime(),
+      });
       emitAnalyticsEvent("composition_seeked", { time: timeSeconds });
     },
     onSetMuted: (muted) => {

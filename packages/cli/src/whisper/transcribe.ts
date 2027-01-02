@@ -20,7 +20,7 @@ import {
   type WhisperResult,
 } from "./manager.js";
 import { sha256File } from "./modelFile.js";
-import { initialModelForLanguage } from "./modelForLanguage.js";
+import { languageWithoutRegion, initialModelForLanguage } from "./modelForLanguage.js";
 import { TRANSCRIPT_FILE } from "./transcriptFile.js";
 import { findWavChunk } from "./wav.js";
 import { parseWhisperJson, type Word } from "./normalize.js";
@@ -527,7 +527,8 @@ export async function transcribe(
     signal?.throwIfAborted();
 
     const automaticLanguage = options?.language === undefined && !model.endsWith(".en");
-    const language = options?.language ?? (automaticLanguage ? "auto" : "en");
+    const language =
+      languageWithoutRegion(options?.language) ?? (automaticLanguage ? "auto" : "en");
     options?.onProgress?.("Transcribing...");
     const wavSeconds = getPreparedWavDurationSeconds(wavPath);
     options?.onEvent?.({

@@ -747,7 +747,10 @@ function generateVariableUsage(manifest: RegistryItem, target: string): string[]
   const withDefaults = raw.filter((v) => v.default !== undefined);
   if (withDefaults.length === 0) return [];
 
-  const values = JSON.stringify(Object.fromEntries(withDefaults.map((v) => [v.id, v.default])));
+  // Inside single quotes a plain `'` ends the attribute and `&` starts a character reference.
+  const values = JSON.stringify(Object.fromEntries(withDefaults.map((v) => [v.id, v.default])))
+    .replace(/&/g, "&amp;")
+    .replace(/'/g, "&#39;");
   return [
     "Set them with `data-variable-values` on the element that mounts it. These are the",
     "defaults, so this behaves exactly like the preview above until you change one:",

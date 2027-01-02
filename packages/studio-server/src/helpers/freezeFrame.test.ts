@@ -149,6 +149,23 @@ describe("applyFreezeFrameToHtml", () => {
     expect(timing(html, "other")).toEqual(["5", "2"]);
   });
 
+  it("pushes a scene on the video's track, but not the clips on that scene's own clock", () => {
+    const film = `<div data-composition-id="main" data-start="0" data-duration="9">
+<video id="talk" class="clip" src="talk.mp4" data-start="0" data-duration="6" data-track-index="0"></video>
+<div id="outro" class="clip" data-composition-id="outro" data-start="6" data-duration="3" data-track-index="0">
+<h1 id="title" class="clip" data-start="3" data-duration="1" data-track-index="0"></h1></div>
+</div>`;
+    const frozen = applyFreezeFrameToHtml(film, {
+      target: { id: "talk" },
+      playhead: 3,
+      imageSrc: "still.png",
+    })!.html;
+    expect(timing(frozen, "talk-split")).toEqual(["5", "3"]);
+    expect(timing(frozen, "outro")).toEqual(["8", "3"]);
+    expect(timing(frozen, "title")).toEqual(["3", "1"]);
+    expect(frozen).toContain('data-composition-id="main" data-start="0" data-duration="11"');
+  });
+
   it("splits the linked audio, leaving a silent gap, and links the right halves together", () => {
     expect(timing(html, "talk-audio")).toEqual(["1", "2.2"]);
     expect(timing(html, "talk-audio-split")).toEqual(["5.2", "3.8"]);

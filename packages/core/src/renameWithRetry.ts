@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { closeSync, copyFileSync, lstatSync, openSync, readdirSync, renameSync } from "node:fs";
-import { copyFile, rename } from "node:fs/promises";
+import { copyFile, lstat, open, readdir, rename } from "node:fs/promises";
 import { setTimeout as wait } from "node:timers/promises";
 import { removeScratch } from "./removeScratch.js";
 
@@ -60,6 +60,23 @@ function nextStep(
     isFileItsPermissionListForbidsWriting(to)
   )
     return "throw";
+  return stepWhileHeld(attempt, options);
+}
+
+async function nextStepAsync(
+  error: unknown,
+  attempt: number,
+  options: Options,
+  platform: NodeJS.Platform,
+  to: string,
+) {
+  if (!isWindowsHold(error, platform)) return "throw";
+  const names = await readdir(to).catch(() => []);
+  if (names.length > 0 || (await isFileItsPermissionListForbidsWritingAsync(to))) return "throw";
+  return stepWhileHeld(attempt, options);
+}
+
+function stepWhileHeld(attempt: number, options: Options) {
   if (attempt < BACKOFF_MS.length) return "wait";
   return options.copyFallback ? "copy" : "throw";
 }
@@ -85,6 +102,20 @@ function isFileItsPermissionListForbidsWriting(path: string): boolean {
   } catch {
     return false;
   }
+}
+
+async function isFileItsPermissionListForbidsWritingAsync(path: string): Promise<boolean> {
+  try {
+    await (await open(path, "r+", 0o600)).close();
+    return false;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== "EPERM" && code !== "EACCES") return false;
+  }
+  return lstat(path).then(
+    (found) => found.isFile(),
+    () => false,
+  );
 }
 
 function sleepSync(ms: number): void {
@@ -162,7 +193,7 @@ export async function renameWithRetryAsync(
       await doRename(from, to);
       return;
     } catch (error) {
-      const step = nextStep(error, attempt, options, platform, to);
+      const step = await nextStepAsync(error, attempt, options, platform, to);
       if (step === "throw") throw error;
       if (step === "wait") {
         await new Promise((resolve) => setTimeout(resolve, BACKOFF_MS[attempt]));

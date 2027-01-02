@@ -177,7 +177,11 @@ export function pinProjectRecord(base: string, relativePath: string): string | n
 
 function pinResolved(base: string, checked: string | null): string | null {
   if (!checked) return null;
-  const inside = relative(realFilePath(base), realFilePath(checked));
+  return pinnedAt(base, realFilePath(base), realFilePath(checked));
+}
+
+export function pinnedAt(base: string, realBase: string, realPath: string): string | null {
+  const inside = relative(realBase, realPath);
   const escapes = inside === ".." || inside.startsWith(`..${sep}`) || isAbsolute(inside);
   return escapes ? null : join(base, inside);
 }
