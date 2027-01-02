@@ -66,6 +66,28 @@ describe("Acorn motion-path writer parity", () => {
     expectParity(removeAcorn(SCRIPT, id, 1), removeRecast(SCRIPT, id, 1));
   });
 
+  it.each([
+    ["on", SCRIPT, true],
+    ["off", SCRIPT.replace("curviness: 1.2", "curviness: 1.2, autoRotate: true"), false],
+  ])("switches auto-rotate %s for the path the tween already has", (_state, script, autoRotate) => {
+    const id = idOf(script);
+    const segments = [{ curviness: 1.2 }, { curviness: 1.2 }];
+    const config = { enabled: true, autoRotate, segments };
+    const edited = acornWriter.setArcPathInScript(script, id, config);
+    expectParity(edited, recastWriter.setArcPathInScript(script, id, config));
+    expect(parseGsapScriptAcorn(edited).animations[0]!.arcPath).toEqual(config);
+    expect(edited.match(/motionPath:/g)).toHaveLength(1);
+  });
+
+  it("keeps the path's curves when auto-rotate is set without segments", () => {
+    const config = { enabled: true, autoRotate: true, segments: [] };
+    const edited = acornWriter.setArcPathInScript(SCRIPT, idOf(SCRIPT), config);
+    expect(parseGsapScriptAcorn(edited).animations[0]!.arcPath).toEqual({
+      ...config,
+      segments: [{ curviness: 1.2 }, { curviness: 1.2 }],
+    });
+  });
+
   it("authors a new path with the same parsed model", () => {
     const base = "const tl = gsap.timeline({ paused: true });\nwindow.__timelines = { main: tl };";
     const acorn = addPathAcorn(base, "#hero", 1.5, 2, { x: 300, y: -100 }).script;

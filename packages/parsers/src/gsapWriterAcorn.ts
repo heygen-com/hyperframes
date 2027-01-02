@@ -2730,6 +2730,13 @@ export function setArcPathInScript(
   if (!parsed) return script;
   const target = locateTween(parsed, animationId);
   if (!target || target.animation.hasUnresolvedKeyframes) return script;
+  const written = target.animation.arcPath;
+  if (config.enabled && written) {
+    const waypoints = extractArcWaypoints(target.animation);
+    const fits = config.segments.length === waypoints.length - 1;
+    const segments = fits ? config.segments : written.segments;
+    return writeMotionPathValue(script, target, waypoints, segments, config.autoRotate);
+  }
   const ms = new MagicString(script);
   const handled = config.enabled
     ? enableArcPath(ms, target.call, target.animation, config)
