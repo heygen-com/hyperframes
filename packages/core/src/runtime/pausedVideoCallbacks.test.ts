@@ -5,7 +5,7 @@ import {
   observeNativeVideoFrames,
   presentRenderedVideoFrame,
   releasePausedVideoCallbacks,
-  runtimeFrameCallbacks,
+  frameCallbacksHiddenFromPage,
   stagePausedVideoCallbacks,
 } from "./pausedVideoCallbacks";
 
@@ -373,14 +373,14 @@ it("fires a render's frame callbacks once for each frame put in place", () => {
 it("leaves the runtime's own callbacks to the browser in an export, not in a preview", () => {
   const video = document.createElement("video");
   const drawn = vi.fn();
-  runtimeFrameCallbacks(video).requestVideoFrameCallback(drawn);
+  frameCallbacksHiddenFromPage(video).requestVideoFrameCallback(drawn);
   presentRenderedVideoFrame(video, 0.5);
   expect(drawn).toHaveBeenCalledOnce();
 
   vi.stubGlobal("__HF_EXPORT_RENDER_SEEK_CONFIG", {});
-  const handle = runtimeFrameCallbacks(video).requestVideoFrameCallback(drawn);
+  const handle = frameCallbacksHiddenFromPage(video).requestVideoFrameCallback(drawn);
   presentRenderedVideoFrame(video, 0.6);
   expect(drawn).toHaveBeenCalledOnce();
-  runtimeFrameCallbacks(video).cancelVideoFrameCallback(handle);
+  frameCallbacksHiddenFromPage(video).cancelVideoFrameCallback(handle);
   expect(pending.size).toBe(0);
 });

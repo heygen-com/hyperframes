@@ -136,8 +136,7 @@ export function releasePausedVideoCallbacks(video: HTMLVideoElement): void {
   }
 }
 
-/** For the runtime's own drawing: an export must not take it for the page reading the video. */
-export function runtimeFrameCallbacks(
+export function frameCallbacksHiddenFromPage(
   video: HTMLVideoElement,
 ): Pick<HTMLVideoElement, "requestVideoFrameCallback" | "cancelVideoFrameCallback"> {
   const page = window as { __HF_EXPORT_RENDER_SEEK_CONFIG?: unknown };
