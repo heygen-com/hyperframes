@@ -66,6 +66,16 @@ describe("pasteTimelineClips", () => {
     expect(ids).toEqual(["sfx-23"]);
   });
 
+  it("pastes a clip past its old end without changing its length", () => {
+    const voice = clip("voice", 0, 5, 1);
+    voice.html = voice.html.replace('data-duration="5"', 'data-end="5"');
+    const { content } = pasteTimelineClips(ROOT, [voice], 6, []);
+    const pasted = new DOMParser().parseFromString(content, "text/html").getElementById("voice");
+    expect(pasted?.getAttribute("data-start")).toBe("6");
+    expect(pasted?.getAttribute("data-duration")).toBe("5");
+    expect(pasted?.hasAttribute("data-end")).toBe(false);
+  });
+
   it("preserves each clip's relative offset from the group's earliest clip", () => {
     const clips = [
       clip("sfx-23", 21.61, 0.57, 132),

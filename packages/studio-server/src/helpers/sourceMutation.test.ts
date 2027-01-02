@@ -120,6 +120,17 @@ describe("patchElementInHtml", () => {
 </div>
 </body></html>`;
 
+  it("drops the old end when the timing panel changes the duration", () => {
+    const source =
+      '<video id="a" data-start="0" data-duration="10" data-end="10"></video>' +
+      '<audio data-start="a" data-duration="2" data-end="12"></audio>';
+    const { html } = patchElementInHtml(source, { id: "a" }, [
+      { type: "attribute", property: "duration", value: "6.00" },
+    ]);
+    expect(html).not.toContain("data-end=");
+    expect(html).toContain('data-duration="6"');
+  });
+
   it("patches inline style by id", () => {
     const { html: result, matched } = patchElementInHtml(FIXTURE, { id: "hero" }, [
       { type: "inline-style", property: "color", value: "red" },

@@ -3,7 +3,13 @@ import {
   decodeAuthoredAttribute,
   HTML_ATTRIBUTE_ENTITIES,
 } from "@hyperframes/parsers";
-import { stampHfIdsInPlace } from "@hyperframes/parsers/hf-ids";
+import { stampHfIdsInPlace, walkCompositionDescendants } from "@hyperframes/parsers/hf-ids";
+import { dependentClipEnds } from "@hyperframes/parsers/reference-resolver";
+import {
+  parseStartExpression,
+  setClipAttribute,
+  writeClipTiming,
+} from "@hyperframes/core/composition-contract";
 
 /**
  * Source Patcher — Maps visual property edits back to source HTML files.
@@ -119,6 +125,8 @@ export interface PatchOperation {
   type: "inline-style" | "attribute" | "text-content" | "html-attribute" | "rich-text";
   property: string;
   value: string | null;
+  /** Length on the timeline when a reference start and an end are the only timing. */
+  resolvedDuration?: number;
   childSelector?: string;
   childIndex?: number;
   childCount?: number;
@@ -365,23 +373,67 @@ export function readTagSnippetByTarget(html: string, target: PatchTarget): strin
 function patchAttributeByTarget(
   html: string,
   target: PatchTarget,
-  attr: string,
-  value: string | null,
+  { property, value, resolvedDuration }: PatchOperation,
 ): string {
   const match = findTagByTarget(html, target);
   if (!match) return html;
-  const name = attr.startsWith("data-") ? attr : `data-${attr}`;
-  const edit: AttributeEdit = value === null ? { kind: "remove" } : { kind: "value", value };
-  return replaceTagAtMatch(html, match, patchTagAttribute(match.tag, name, edit));
+  const name = property.startsWith("data-") ? property : `data-${property}`;
+  const attributes = tagWriter(match.tag);
+  if (value === null) attributes.removeAttribute(name);
+  else setClipAttribute(attributes, name, value, () => resolvedDuration);
+  const edited = replaceTagAtMatch(html, match, attributes.source());
+  if (edited === html || (name !== "data-start" && name !== "data-duration")) return edited;
+  return updateAnchoredClips(edited, match.start);
 }
 
-function patchAttribute(
-  html: string,
-  elementId: string,
-  attr: string,
-  value: string | null,
-): string {
-  return patchAttributeByTarget(html, { id: elementId }, attr, value);
+function updateAnchoredClips(html: string, anchorStart: number): string {
+  if (!/data-end/i.test(html)) return html;
+  const tags = scanHtmlOpeningTags(html).filter((tag) => {
+    if (tag.start === anchorStart) return true;
+    const attr = tag.attributes.find((item) => item.name === "data-start");
+    return (
+      attr?.kind === "value" &&
+      parseStartExpression(decodeAuthoredAttribute(attr.value))?.kind === "reference"
+    );
+  });
+  if (tags.length < 2) return html;
+  // Temporary offsets join the parser's scene-aware lookup to the original bytes. Never serialize the DOM.
+  const marker = "data-hf-edit-offset";
+  const parts: string[] = [];
+  let cursor = 0;
+  for (const { start, name } of tags) {
+    const pos = start + name.length + 1;
+    parts.push(html.slice(cursor, pos), ` ${marker}="${start}"`);
+    cursor = pos;
+  }
+  const doc = new DOMParser().parseFromString(parts.join("") + html.slice(cursor), "text/html");
+  const nodes = new Map<number, Element>();
+  walkCompositionDescendants(doc, (el) => {
+    if (el.hasAttribute(marker)) nodes.set(Number(el.getAttribute(marker)), el);
+  });
+  const anchor = nodes.get(anchorStart);
+  if (!anchor) return html;
+  const children = new Set(dependentClipEnds(doc, [anchor], nodes.values()));
+  const affected = tags.filter(({ start }) => children.has(nodes.get(start)!)).reverse();
+  for (const { start, bodyEnd } of affected) {
+    const child = tagWriter(html.slice(start, bodyEnd));
+    writeClipTiming(child, {});
+    html = html.slice(0, start) + child.source() + html.slice(bodyEnd);
+  }
+  return html;
+}
+
+export function tagWriter(tag: string) {
+  return {
+    source: () => tag,
+    getAttribute: (attr: string) => readTagAttribute(tag, attr) ?? null,
+    setAttribute(attr: string, next: string) {
+      tag = patchTagAttribute(tag, attr, { kind: "value", value: next });
+    },
+    removeAttribute(attr: string) {
+      tag = patchTagAttribute(tag, attr, { kind: "remove" });
+    },
+  };
 }
 
 /**
@@ -485,7 +537,7 @@ export function applyPatch(html: string, elementId: string, op: PatchOperation):
     case "inline-style":
       return patchInlineStyle(html, elementId, op.property, op.value);
     case "attribute":
-      return patchAttribute(html, elementId, op.property, op.value);
+      return patchAttributeByTarget(html, { id: elementId }, op);
     case "html-attribute":
       return patchHtmlAttribute(html, elementId, op.property, op.value);
     case "text-content":
@@ -508,7 +560,7 @@ export function applyPatchByTarget(html: string, target: PatchTarget, op: PatchO
     case "inline-style":
       return patchInlineStyleByTarget(source, target, op.property, op.value);
     case "attribute":
-      return patchAttributeByTarget(source, target, op.property, op.value);
+      return patchAttributeByTarget(source, target, op);
     case "html-attribute":
       return patchHtmlAttributeByTarget(source, target, op.property, op.value);
     case "text-content":

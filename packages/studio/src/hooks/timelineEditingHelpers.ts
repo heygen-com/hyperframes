@@ -192,6 +192,7 @@ export function applyTimelineMoveAttributes(
     type: "attribute",
     property: "start",
     value: formatTimelineAttributeNumber(start),
+    resolvedDuration: duration,
   });
   if (track != null && Number.isFinite(track)) {
     patched = applyPatchByTarget(patched, target, {

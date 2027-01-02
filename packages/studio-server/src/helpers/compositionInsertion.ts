@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import { relative, sep } from "node:path";
 import { parseHTML } from "@hyperframes/parsers/linkedom";
 import { ProjectRootMissingError } from "@hyperframes/core";
+import { setClipAttribute } from "@hyperframes/core/composition-contract";
 import { folderGone, isSafePath, realpath, resolveWithinProject } from "./safePath.js";
 
 export class CompositionInsertionError extends Error {
@@ -225,7 +226,7 @@ export function insertCompositionIntoSource(input: {
   root.appendChild(host);
   if (input.start + duration > parentDuration) {
     const name = root.hasAttribute("data-duration") ? "data-duration" : "data-composition-duration";
-    root.setAttribute(name, String(Math.round((input.start + duration) * 100) / 100));
+    setClipAttribute(root, name, String(Math.round((input.start + duration) * 100) / 100));
   }
   return { html: document.toString(), hostId, track, duration };
 }
