@@ -155,6 +155,13 @@ function graphicBox(el: SVGGraphicsElement): Box {
   return [x, y, x + width, y + height];
 }
 
+/** An SVG box hugs its ink, so one whose ink moves must hold every place the stills show it. */
+function drawnBox(el: SVGGraphicsElement, seen: Box[] = []): Box {
+  const box = graphicBox(el);
+  for (const other of seen) growToBox(box, other);
+  return box;
+}
+
 export interface FrameRequest {
   movers: Mover[];
   reader: PoseReader;
@@ -170,6 +177,7 @@ export interface FrameRequest {
   /** Px each mover's box grows by on every side (its glow); none for a mover not listed. */
   pads?: ReadonlyMap<Mover, number>;
   svgCropInCssPixels?: boolean;
+  findRepaints?: boolean;
   scene?: HTMLElement;
   frameW: number;
   frameH: number;
@@ -185,6 +193,64 @@ export function shutterTimes(
     shutterSeconds,
     phaseSeconds: phaseDeg === null ? -shutterSeconds / 2 : phaseDeg / 360 / fps,
   };
+}
+
+// A mover's own transform and place are its pose; a child's are part of the mover's picture.
+const PICTURE = [
+  "opacity",
+  "visibility",
+  "filter",
+  "clip-path",
+  "mask-image",
+  "color",
+  "background-color",
+  "background-image",
+  "border-color",
+  "box-shadow",
+  "width",
+  "height",
+  "fill",
+  "stroke",
+  "stroke-width",
+  "stroke-dashoffset",
+  "d",
+];
+const PLACE = ["transform", "translate", "rotate", "scale", "left", "top"];
+
+function paintState(el: Mover): string {
+  const parts = [el.textContent ?? ""];
+  const add = (node: Element, props: readonly string[]): void => {
+    const cs = getComputedStyle(node);
+    for (const p of props) parts.push(cs.getPropertyValue(p));
+    if (isSvgGraphicsElement(node)) parts.push(String(graphicBox(node)));
+  };
+  add(el, PICTURE);
+  const walker = el.ownerDocument.createTreeWalker(el, NodeFilter.SHOW_ELEMENT);
+  for (let n = 0; n < CONTENT_NODE_LIMIT && walker.nextNode(); n++) {
+    add(walker.currentNode as Element, [...PICTURE, ...PLACE]);
+  }
+  return parts.join("|");
+}
+
+export function stillTimes(
+  t: number,
+  { shutterSeconds, phaseSeconds }: { shutterSeconds: number; phaseSeconds: number },
+  count: number,
+): number[] {
+  const start = t + phaseSeconds;
+  return Array.from({ length: count }, (_, s) =>
+    Math.max(0, start + ((s + 0.5) / count) * shutterSeconds),
+  );
+}
+
+export function cropPose(
+  m: Affine,
+  [ox, oy]: [number, number] = [0, 0],
+  [sx, sy]: [number, number] = [1, 1],
+): Affine {
+  const shifted = translate(m, ox, oy);
+  if (sx === 1 && sy === 1) return shifted;
+  return { ...shifted, a: m.a / sx, b: m.b / sx, c: m.c / sy, d: m.d / sy };
 }
 
 function cropMetrics(el: Mover, pose: Affine, req: FrameRequest) {
@@ -204,16 +270,28 @@ export function readMoverFrames(req: FrameRequest): { els: Mover[]; frames: Move
   r.newFrame();
   const start = t + req.phaseSeconds;
   const poses = visible.map((): Affine[] => []);
+  const looks = visible.map(() => new Set<string>());
+  const texts = visible.map(() => new Set<string>());
+  const drawn = visible.map((): Box[] => []);
+  const looked = new Set([0, Math.floor((reads - 1) / 2), reads - 1]);
   for (let j = 0; j < reads; j++) {
     seek(Math.max(0, start + (j / (reads - 1)) * shutter));
     r.reset();
     visible.forEach((el, i) => poses[i]?.push(r.pose(el)));
+    if (!req.findRepaints) continue;
+    visible.forEach((el, i) => texts[i]?.add(el.textContent ?? ""));
+    if (!looked.has(j)) continue;
+    visible.forEach((el, i) => {
+      looks[i]?.add(paintState(el));
+      if (isSvgGraphicsElement(el)) drawn[i]?.push(graphicBox(el));
+    });
   }
   (req.restore ?? seek)(t);
+  const repaints = visible.map((_, i) => (looks[i]?.size ?? 0) > 1 || (texts[i]?.size ?? 0) > 1);
   r.reset();
   const frames = visible.map((el, i) => {
     const [x0, y0, x1, y1] = isSvgGraphicsElement(el)
-      ? graphicBox(el)
+      ? drawnBox(el, repaints[i] ? drawn[i] : [])
       : req.scene
         ? contentBox(el, r, req.scene, req.frameW)
         : [0, 0, el.offsetWidth, el.offsetHeight];
@@ -223,17 +301,15 @@ export function readMoverFrames(req: FrameRequest): { els: Mover[]; frames: Move
     const h = (y1 - y0 + 2 * py) * sy;
     const ox = x0 - px;
     const oy = y0 - py;
-    const grow = (m: Affine): Affine => {
-      const shifted = translate(m, ox, oy);
-      if (sx === 1 && sy === 1) return shifted;
-      return { ...shifted, a: m.a / sx, b: m.b / sx, c: m.c / sy, d: m.d / sy };
-    };
+    const grow = (m: Affine): Affine => cropPose(m, [ox, oy], [sx, sy]);
     const path = (poses[i] ?? [IDENTITY]).map(grow);
     return {
       w,
       h,
       origin: [ox, oy] as [number, number],
+      cropPxPerUnit: [sx, sy] as [number, number],
       now: grow(pose),
+      repaints: repaints[i] === true,
       taps:
         req.taps === null
           ? autoTaps(path, w, h, req.frameW, req.frameH)

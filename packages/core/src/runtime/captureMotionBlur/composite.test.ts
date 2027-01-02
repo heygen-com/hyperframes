@@ -16,7 +16,11 @@ function fakeContext() {
   };
   return ctx;
 }
-let offscreen: Array<ReturnType<typeof fakeContext>> = [];
+type FakeContext = ReturnType<typeof fakeContext> & { canvas?: unknown };
+let offscreen: FakeContext[] = [];
+const canvasOf = (ctx: FakeContext | undefined): unknown => ctx?.canvas;
+const tapSources = (): unknown[] =>
+  (offscreen[0]?.drawImage.mock.calls ?? []).map((call) => (call as unknown[])[0]);
 
 beforeEach(() => {
   offscreen = [];
@@ -28,7 +32,7 @@ beforeEach(() => {
         public height: number,
       ) {}
       getContext() {
-        const ctx = fakeContext();
+        const ctx = Object.assign(fakeContext(), { canvas: this });
         offscreen.push(ctx);
         return ctx;
       }
@@ -110,5 +114,44 @@ describe("createCompositor", () => {
     expect([sx, sy, sh, dx, dy, dh]).toEqual([2, 0, 24, 2, 0, 24]);
     expect(sw).toBe(dw);
     expect(sw).toBeGreaterThan(200);
+  });
+  it("draws a mover that repaints from the still taken in each tap's span of the shutter", () => {
+    const c = createCompositor(1000, 100);
+    const movers = [{ ...mover(10, 10, slide(0, 100)), repaints: true }];
+    const kept = c.plan(movers);
+    c.crop(capture, movers, kept);
+    const frameCrop = offscreen.at(-1);
+    const stills = [{}, {}] as CanvasImageSource[];
+    c.cropStill(stills[0] as CanvasImageSource, movers, kept, 0, [translate(IDENTITY, 25, 0)]);
+    c.cropStill(stills[1] as CanvasImageSource, movers, kept, 1, [translate(IDENTITY, 75, 0)]);
+    const [first, second] = offscreen.slice(-2);
+    expect(first?.drawImage).toHaveBeenCalledWith(stills[0], 0, 0, 1000, 100);
+    expect(first?.setTransform.mock.calls.at(-1)?.[4]).toBe(-25);
+    expect(second?.drawImage).toHaveBeenCalledWith(stills[1], 0, 0, 1000, 100);
+    const stats = c.draw(background, fakeContext() as never, movers, kept, 2);
+    const drawn = tapSources();
+    expect(drawn).toHaveLength(stats.taps);
+    const half = stats.taps / 2;
+    expect(drawn).not.toContain(canvasOf(frameCrop));
+    expect(drawn.slice(0, half).every((layer) => layer === canvasOf(first))).toBe(true);
+    expect(drawn.slice(half).every((layer) => layer === canvasOf(second))).toBe(true);
+  });
+
+  it("keeps the frame-time crop for a rigid mover, even when another one repaints", () => {
+    const c = createCompositor(1000, 100);
+    const movers = [
+      mover(10, 10, slide(0, 100)),
+      { ...mover(10, 10, slide(0, 100)), repaints: true },
+    ];
+    const kept = c.plan(movers);
+    c.crop(capture, movers, kept);
+    const rigidCrop = offscreen[1];
+    c.cropStill(capture, movers, kept, 0, [null, translate(IDENTITY, 50, 0)]);
+    expect(offscreen).toHaveLength(4);
+    c.draw(background, fakeContext() as never, movers, kept, 1);
+    const drawn = tapSources();
+    const rigidTaps = drawn.filter((layer) => layer === canvasOf(rigidCrop));
+    expect(rigidTaps.length).toBeGreaterThan(0);
+    expect(rigidTaps.length).toBe(drawn.length / 2);
   });
 });
