@@ -896,7 +896,7 @@ Source: `packages/lint/src/rules/captions.ts`.
 
 **Error.** Caption exit animations (`tl.to` with `opacity: 0`) have no hard `tl.set` kill, so conflicting karaoke tweens can leave captions stuck on screen.
 
-**Fix:** Add `tl.set(groupEl, { opacity: 0, visibility: "hidden" }, group.end)` after every exit tween as a deterministic kill.
+**Fix:** Add `tl.set(groupEl, { opacity: 0, visibility: "hidden" }, group.end)` (or `{ autoAlpha: 0 }`, which sets both) after every exit tween as a deterministic kill.
 
 ### `caption_fittext_scale_mismatch`
 
