@@ -867,7 +867,7 @@ export async function queryElementStacking(
           const origin = cs.transformOrigin.split(" ");
           const ox = resolveLength(origin[0] ?? "0", htmlEl.offsetWidth);
           const oy = resolveLength(origin[1] ?? "0", htmlEl.offsetHeight);
-          const individualTransform = composeIndividualTransforms(cs);
+          const individualTransform = composeIndividualTransforms(cs, htmlEl);
           const hasIndividual = individualTransform !== null;
           const hasTransform = cs.transform && cs.transform !== "none";
           if (hasIndividual || hasTransform) {
@@ -897,7 +897,10 @@ export async function queryElementStacking(
       }
 
       // fallow-ignore-next-line complexity
-      function composeIndividualTransforms(cs: CSSStyleDeclaration): DOMMatrix | null {
+      function composeIndividualTransforms(
+        cs: CSSStyleDeclaration,
+        box: HTMLElement,
+      ): DOMMatrix | null {
         const translate = cs.getPropertyValue("translate").trim();
         const rotate = cs.getPropertyValue("rotate").trim();
         const scale = cs.getPropertyValue("scale").trim();
@@ -908,8 +911,8 @@ export async function queryElementStacking(
         let m = new DOMMatrix();
         if (hasTranslate) {
           const parts = translate.split(/\s+/);
-          const tx = parseFloat(parts[0] ?? "0") || 0;
-          const ty = parseFloat(parts[1] ?? "0") || 0;
+          const tx = resolveLength(parts[0] ?? "0", box.offsetWidth);
+          const ty = resolveLength(parts[1] ?? "0", box.offsetHeight);
           if (tx !== 0 || ty !== 0) m = m.translate(tx, ty);
         }
         if (hasRotate) {
