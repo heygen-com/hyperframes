@@ -1301,6 +1301,8 @@ describe("setText undo and saved overrides", () => {
   it.each([
     '<section data-hf-id="card"><div class="card"><h1>Title</h1><p>Body</p></div></section>',
     '<p data-hf-id="card">Ship <em>faster</em> today, <b>free</b>.</p>',
+    '<p data-hf-id="card">A<br data-hf-id="break">B</p>',
+    '<p data-hf-id="card">A<br><b>B</b></p>',
   ])("restores the markup and redoes the edit: %s", async (child) => {
     const comp = await openComposition(page(child));
     const before = comp.serialize();

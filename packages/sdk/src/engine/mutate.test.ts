@@ -332,7 +332,7 @@ describe("setText", () => {
       // The inverse patch value is the pre-edit text — proves getOwnText read
       // the heading as "Centrifugal\nForce" rather than "" (which surfaced as
       // `text: null` → "not editable" in the studio panel).
-      const { inverse } = applyOp(parsed, { type: "setText", target: "hf-br", value: "x" });
+      const { inverse } = applyOp(parsed, { type: "setText", target: "hf-br", value: "x\ny" });
       expect(inverse[0]).toMatchObject({ value: "Centrifugal\nForce" });
     });
 
