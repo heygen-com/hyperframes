@@ -200,19 +200,23 @@ function parseWhisperCpp(data: Record<string, unknown>): Word[] {
 }
 
 function parseOpenAI(data: Record<string, unknown>): Word[] {
-  const words = (data.words ?? []) as Array<{
+  const entries = (data.words ?? []) as Array<{
     word?: string;
     text?: string;
     start?: number;
     end?: number;
   }>;
-  return words
+  const words: Word[] = entries
     .map((w) => ({
       text: (w.word ?? w.text ?? "").trim(),
       start: round3(w.start ?? 0),
       end: round3(w.end ?? 0),
     }))
     .filter((w) => w.text.length > 0);
+
+  interpolateZeroDuration(words);
+
+  return words;
 }
 
 function srtCueText(cue: string): string {
