@@ -456,8 +456,8 @@ export default defineCommand({
         "instead of the Node-side layered blend. ~6× faster for SDR " +
         "shader-transition renders. Used for mp4, hls and gif output without " +
         "HDR content; for mp4 and hls it usually turns off under --experimental-fast-capture. " +
-        "webm and mov output take the layered path. --no-page-side-compositing forces " +
-        "the layered path for mp4 and hls; gif always uses the page-side canvas.",
+        "webm, mov and png-sequence output take the layered path. --no-page-side-compositing forces " +
+        "the layered path for mp4 and hls; gif uses the page-side canvas whenever the page can.",
       default: true,
     },
     "browser-timeout": {
