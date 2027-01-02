@@ -137,7 +137,7 @@
     "@hyperframes/core": "workspace:^",
     "@hyperframes/parsers": "workspace:^",
     "@hyperframes/share": "workspace:^",
-    "hono": "^4.13.16",
+    "hono": "^4.13.28",
     "linkedom": "0.18.12",
     "puppeteer": "~25.13.0",
     "puppeteer-core": "^25.13.0",
