@@ -18,7 +18,7 @@ Prints **project** metadata: name, resolution, duration, element counts by type,
 npx hyperframes upgrade                # check + interactive prompt
 npx hyperframes upgrade --check        # check and exit, no prompt (agent-friendly)
 npx hyperframes upgrade --check --json # machine-readable: current / latest / updateAvailable
-npx hyperframes upgrade --yes          # print upgrade commands without prompting
+npx hyperframes upgrade --yes          # run the detected package-manager upgrade without prompting (or print commands if none detected)
 ```
 
 Compares the installed CLI version against npm latest.
