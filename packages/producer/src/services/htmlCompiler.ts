@@ -791,7 +791,7 @@ function projectScript(src: string, projectDir: string): string {
 /** Whether the page's own scripts may draw a video into a canvas. Run before libraries are inlined. */
 export function detectVideoPixelReads(html: string, projectDir: string): boolean {
   for (const { attrs, body } of inlineScriptBlocks(html)) {
-    const src = /\bsrc\s*=\s*["']?([^"'\s>]+)/i.exec(attrs)?.[1];
+    const src = /\ssrc\s*=\s*["']?([^"'\s>]+)/i.exec(attrs)?.[1];
     const source = src ? projectScript(src, projectDir) : stripCompilerMountBootstrap(body);
     if (VIDEO_PIXEL_READ_PATTERN.test(stripJsComments(source))) return true;
   }
