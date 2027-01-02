@@ -30,6 +30,7 @@ import {
   createCaptureSession,
   createFrameReorderBuffer,
   crossfade,
+  distributeFramesInterleaved,
   initLayeredBackground,
   initializeSession,
   isPageBusyOnly,
@@ -52,7 +53,6 @@ import {
   captureTransitionFrameOnWorker,
   alphaPlaneFor,
   createLayeredTransitionBuffers,
-  distributeLayeredHybridFrameRanges,
   drawNormalFrame,
   ensureFrameWritten,
   partitionTransitionFrames,
@@ -93,7 +93,6 @@ export interface HybridLoopInput {
 export async function runHybridLayeredFrameLoop(input: HybridLoopInput): Promise<void> {
   const {
     job,
-    cfg,
     log,
     width,
     height,
@@ -104,9 +103,6 @@ export async function runHybridLayeredFrameLoop(input: HybridLoopInput): Promise
     hdrEncoder,
     alphaRgba,
     domSession,
-    fileServer,
-    buildCaptureOptions,
-    createRenderVideoFrameInjector,
     transitionRanges,
     sceneElements,
     workerCount,
@@ -123,25 +119,8 @@ export async function runHybridLayeredFrameLoop(input: HybridLoopInput): Promise
   const workerSessions: CaptureSession[] = [];
   let shaderPool: ShaderTransitionWorkerPool | null = null;
   try {
-    for (let w = 0; w < workerCount - 1; w++) {
-      const s = await createCaptureSession(
-        fileServer.url,
-        input.framesDir,
-        buildCaptureOptions(),
-        createRenderVideoFrameInjector(),
-        cfg,
-      );
-      workerSessions.push(s);
-      try {
-        await initializeSession(s);
-        await initLayeredBackground(s.page, {
-          hdr: !hdrCompositeCtx.keepsBackground,
-          keepsAlpha: alphaRgba !== undefined,
-        });
-      } catch (error) {
-        throw sessionFailure(s, error);
-      }
-    }
+    const extraWorkers = Math.max(0, Math.min(workerCount, Math.max(1, totalFrames)) - 1);
+    await launchExtraWorkerSessions(extraWorkers, input, workerSessions);
     const sessions: CaptureSession[] = [domSession, ...workerSessions];
     const activeWorkerCount = sessions.length;
     if (hasTransitions) {
@@ -185,7 +164,11 @@ export async function runHybridLayeredFrameLoop(input: HybridLoopInput): Promise
       }
       return ring;
     });
-    const workerRanges = distributeLayeredHybridFrameRanges(totalFrames, activeWorkerCount);
+    const workerTasks = distributeFramesInterleaved(
+      totalFrames,
+      activeWorkerCount,
+      input.framesDir,
+    );
     let framesWritten = 0;
     const reorderBuffer = createFrameReorderBuffer(0, totalFrames);
     // The first failure on any worker stops the loop and wakes every worker
@@ -239,9 +222,9 @@ export async function runHybridLayeredFrameLoop(input: HybridLoopInput): Promise
         throw sessionFailure(session, error);
       };
       const canvas = workerCanvases[w];
-      const range = workerRanges[w];
+      const task = workerTasks[w];
       const ring = workerTransitionRings[w];
-      if (!session || !canvas || !range) return;
+      if (!session || !canvas || !task) return;
       // Per-ring-slot in-flight promise. When a slot is mid-blend, its
       // promise is non-null; before reusing the slot for a new capture we
       // await it so the buffer triple is free + the encoder has seen the
@@ -249,8 +232,9 @@ export async function runHybridLayeredFrameLoop(input: HybridLoopInput): Promise
       // Slot promises never reject; their failure goes to `fail`.
       const ringInFlight: Array<Promise<void> | null> = ring ? ring.map(() => null) : [];
       let nextRingIdx = 0;
+      const stride = workerTaskStride(task);
       try {
-        for (let i = range.start; i < range.end; i++) {
+        for (let i = task.startFrame; i < task.endFrame; i += stride) {
           throwIfFailed();
           assertNotAborted();
           const frame = firstFrame + i;
@@ -346,13 +330,15 @@ export async function runHybridLayeredFrameLoop(input: HybridLoopInput): Promise
     throwIfFailed();
     await reorderBuffer.waitForAllDone();
   } finally {
-    for (const s of workerSessions) {
-      await closeCaptureSession(s).catch((err) => {
-        log.warn("Hybrid worker session close failed", {
-          err: err instanceof Error ? err.message : String(err),
-        });
-      });
-    }
+    await Promise.all(
+      workerSessions.map((s) =>
+        closeCaptureSession(s).catch((err) => {
+          log.warn("Hybrid worker session close failed", {
+            err: err instanceof Error ? err.message : String(err),
+          });
+        }),
+      ),
+    );
     if (shaderPool) {
       await shaderPool.terminate().catch((err) => {
         log.warn("Shader-blend worker pool terminate failed", {
@@ -361,6 +347,52 @@ export async function runHybridLayeredFrameLoop(input: HybridLoopInput): Promise
       });
     }
   }
+}
+
+function workerTaskStride(task: { frameStride?: number }): number {
+  return task.frameStride ?? 1;
+}
+
+async function launchExtraWorkerSessions(
+  count: number,
+  input: Pick<
+    HybridLoopInput,
+    | "hdrCompositeCtx"
+    | "alphaRgba"
+    | "fileServer"
+    | "framesDir"
+    | "buildCaptureOptions"
+    | "createRenderVideoFrameInjector"
+    | "cfg"
+  >,
+  workerSessions: CaptureSession[],
+): Promise<void> {
+  if (count <= 0) return;
+  const settled = await Promise.allSettled(
+    Array.from({ length: count }, async () => {
+      const s = await createCaptureSession(
+        input.fileServer.url,
+        input.framesDir,
+        input.buildCaptureOptions(),
+        input.createRenderVideoFrameInjector(),
+        input.cfg,
+      );
+      workerSessions.push(s);
+      try {
+        await initializeSession(s);
+        await initLayeredBackground(s.page, {
+          hdr: !input.hdrCompositeCtx.keepsBackground,
+          keepsAlpha: input.alphaRgba !== undefined,
+        });
+      } catch (error) {
+        throw sessionFailure(s, error);
+      }
+      return s;
+    }),
+  );
+  const failures = settled.filter((result) => result.status === "rejected");
+  const failure = failures.find(({ reason }) => !isPageBusyOnly(reason)) ?? failures[0];
+  if (failure) throw failure.reason;
 }
 
 /** The transition's blend: on the worker pool when there is one and a named shader, else inline. */

@@ -652,7 +652,6 @@ export interface HdrCompositeContext {
   height: number;
   fps: number;
   compositeTransfer: CompositeTransfer;
-  /** False for HDR films: their pixels lie under the page's layers, whose backgrounds would cover them. */
   keepsBackground: boolean;
   nativeHdrImageIds: Set<string>;
   hdrImageBuffers: Map<string, HdrImageBuffer>;
