@@ -940,12 +940,15 @@ const DEFAULT_MAX_CONCURRENT_RENDERS = 2;
 
 /** The semaphore ceiling: `NaN` or `0` would leave every render queued forever. */
 function resolveMaxConcurrentRenders(options: HandlerOptions, log: ProducerLogger): number {
-  const configured =
-    options.maxConcurrentRenders ??
-    Number(process.env.PRODUCER_MAX_CONCURRENT_RENDERS || DEFAULT_MAX_CONCURRENT_RENDERS);
-  if (Number.isInteger(configured) && configured >= 1) return configured;
+  const fromCaller = options.maxConcurrentRenders ?? null;
+  const typed = process.env.PRODUCER_MAX_CONCURRENT_RENDERS || DEFAULT_MAX_CONCURRENT_RENDERS;
+  const [setting, given, limit] =
+    fromCaller === null
+      ? ["PRODUCER_MAX_CONCURRENT_RENDERS", typed, Number(typed)]
+      : ["maxConcurrentRenders", fromCaller, fromCaller];
+  if (Number.isInteger(limit) && limit >= 1) return limit;
   log.warn(
-    `[server] maxConcurrentRenders ${String(configured)} is not a positive integer; using ${DEFAULT_MAX_CONCURRENT_RENDERS}`,
+    `[server] ${setting}="${given}" is not a positive integer; using ${DEFAULT_MAX_CONCURRENT_RENDERS}`,
   );
   return DEFAULT_MAX_CONCURRENT_RENDERS;
 }
