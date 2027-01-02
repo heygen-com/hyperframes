@@ -5,10 +5,12 @@ let noteVideoPixelReader: typeof import("./videoPixelReaders").noteVideoPixelRea
 let videoPixelReaders: typeof import("./videoPixelReaders").videoPixelReaders;
 beforeEach(async () => {
   vi.resetModules();
+  document.documentElement.setAttribute("data-hf-reads-video", "");
   ({ noteVideoPixelReader, videoPixelReaders } = await import("./videoPixelReaders"));
 });
 
 afterEach(() => {
+  document.documentElement.removeAttribute("data-hf-reads-video");
   document.body.innerHTML = "";
   vi.unstubAllGlobals();
 });
@@ -25,4 +27,14 @@ it("reports a page with a canvas, then the videos it reads in an export", () => 
   expect(videoPixelReaders()).toEqual([]);
   noteVideoPixelReader(document.querySelector("video")!);
   expect(videoPixelReaders()).toEqual(["a"]);
+});
+
+it("reports nothing again once the only video a page without a canvas read is gone", () => {
+  vi.stubGlobal("__HF_EXPORT_RENDER_SEEK_CONFIG", {});
+  document.body.innerHTML = '<video id="a"></video><canvas data-hf-ignore=""></canvas>';
+  const video = document.querySelector("video")!;
+  noteVideoPixelReader(video);
+  expect(videoPixelReaders()).toEqual(["a"]);
+  video.remove();
+  expect(videoPixelReaders()).toBeNull();
 });
