@@ -576,6 +576,7 @@ export async function initThreeDProjectionInPage(): Promise<ThreeDProjectionResu
     const anchor = (g.offsetParent as HTMLElement | null) ?? g.parentElement ?? root;
     const canvas = document.createElement("canvas");
     canvas.setAttribute("data-hf-3d", "");
+    canvas.setAttribute("data-hf-ignore", "");
     canvas.width = canvasW;
     canvas.height = canvasH;
     canvas.style.cssText =

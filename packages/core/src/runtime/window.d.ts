@@ -100,6 +100,10 @@ declare global {
      * freshly-injected `__render_frame__` images. See `forceDispatchSeekEvent`.
      */
     __hfReseekGpu?: (time: number) => void;
+    /** Called by the engine once a video's new frame is in place: fires its `requestVideoFrameCallback`s. */
+    __hfVideoFramePresented?: (video: HTMLVideoElement, mediaTime: number) => void;
+    /** Set by the engine: sends the load events of the videos an export holds, once the page's scripts have run. */
+    __hfHeldVideosLoaded?: () => void;
     /** Capture-only timeline measurement, before playback adjusts the media volume. */
     __hfSeekAudioProbe?: (seconds: number) => void;
     /**

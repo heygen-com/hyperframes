@@ -412,8 +412,8 @@ describe("page-side compositor scene copies", () => {
   }
 
   it.each([
-    ["layoutsubtree", { layoutsubtree: "" }, false],
-    ["drawable", { content: "drawable" }, true],
+    ["layoutsubtree", { "data-hf-ignore": "", layoutsubtree: "" }, false],
+    ["drawable", { "data-hf-ignore": "", content: "drawable" }, true],
   ] as const)(
     "marks the staging canvases and each staged copy in the %s form",
     async (form, canvasAttrs, copyMarked) => {

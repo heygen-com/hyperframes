@@ -220,13 +220,13 @@ export function createVideoFrameInjector(
       }
     }
 
-    const updates: Array<{ videoId: string; dataUri: string; frameIndex: number }> = [];
+    type Update = { videoId: string; dataUri: string; frameIndex: number; mediaTime: number };
+    const updates: Update[] = [];
     const restyleIds: string[] = [];
     const activeIds = new Set<string>();
     const isBlurSubSample = heldVideoTime !== undefined && heldVideoTime !== time;
     if (activePayloads.size > 0) {
-      const pendingReads: Array<Promise<{ videoId: string; dataUri: string; frameIndex: number }>> =
-        [];
+      const pendingReads: Array<Promise<Update>> = [];
       for (const [videoId, payload] of activePayloads) {
         activeIds.add(videoId);
         const lastFrameIndex = lastInjectedFrameByVideo.get(videoId);
@@ -235,9 +235,12 @@ export function createVideoFrameInjector(
           continue;
         }
         pendingReads.push(
-          frameCache
-            .get(payload.framePath)
-            .then((dataUri) => ({ videoId, dataUri, frameIndex: payload.frameIndex })),
+          frameCache.get(payload.framePath).then((dataUri) => ({
+            videoId,
+            dataUri,
+            frameIndex: payload.frameIndex,
+            mediaTime: payload.mediaTime,
+          })),
         );
       }
       updates.push(...(await Promise.all(pendingReads)));
@@ -256,7 +259,7 @@ export function createVideoFrameInjector(
       const injectedIds = new Set(
         await injectVideoFramesBatch(
           page,
-          updates.map((u) => ({ videoId: u.videoId, dataUri: u.dataUri })),
+          updates.map(({ videoId, dataUri, mediaTime }) => ({ videoId, dataUri, mediaTime })),
           restyleIds,
           { activeVideoIds, reseekGpuTime: time },
         ),

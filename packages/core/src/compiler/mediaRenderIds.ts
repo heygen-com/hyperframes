@@ -29,6 +29,7 @@ import { AUDIBLE_VIDEO_QUALIFIER } from "../audibleMediaSelector.js";
 
 export const MEDIA_RENDER_ID_ATTR = "data-hf-render-id";
 export const HF_HELD_POSTER_ATTR = "data-hf-held-poster";
+export const PAGE_READS_VIDEO_ATTR = "data-hf-reads-video";
 
 /**
  * The bus a member belongs to, as a DOCUMENT-unique key.

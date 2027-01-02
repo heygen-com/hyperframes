@@ -20,6 +20,7 @@ import { createFilmBridge } from "./filmBridge";
 import { trackAcceleratedCanvases } from "./captureMotionBlur";
 import { parkFarScenesAtBoot } from "./sceneWindow";
 import { installPausedVideoCallbacks } from "./pausedVideoCallbacks";
+import { pageDrawsVideo } from "./pageDrawsVideo";
 import { corsForSealedMedia } from "./sealedMediaCors";
 import { postStaticCompositionWhenParsed } from "./staticCompositionPost";
 import { installPreviewKeyShield } from "./editing/canvasKeys";
@@ -104,10 +105,14 @@ function startAfterCompositionScripts(): void {
     const deferred = Array.from(document.querySelectorAll(AFTER_FONTS_SCRIPTS));
     if (deferred.length === 0) bootstrapHyperframeRuntime();
     else {
-      void runScriptsAfterFonts(deferred, bootstrapHyperframeRuntime).catch((err: unknown) => {
-        recordStartupFailure(err);
-        reportError(err);
-      });
+      void runScriptsAfterFonts(deferred, bootstrapHyperframeRuntime)
+        .then(() => {
+          if (pageDrawsVideo()) window.__hfHeldVideosLoaded?.();
+        })
+        .catch((err: unknown) => {
+          recordStartupFailure(err);
+          reportError(err);
+        });
     }
   } catch (err) {
     recordStartupFailure(err);

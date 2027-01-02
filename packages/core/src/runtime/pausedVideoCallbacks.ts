@@ -118,6 +118,12 @@ export function flushPausedVideoCallbacks(video: HTMLVideoElement): void {
   }
 }
 
+export function presentRenderedVideoFrame(video: HTMLVideoElement, mediaTime: number): void {
+  const { videoWidth: width, videoHeight: height } = video;
+  stagePausedVideoCallbacks(video, { mediaTime, width, height });
+  flushPausedVideoCallbacks(video);
+}
+
 export function releasePausedVideoCallbacks(video: HTMLVideoElement): void {
   const owner = registry();
   const state = owner?.states.get(video);
@@ -128,6 +134,18 @@ export function releasePausedVideoCallbacks(video: HTMLVideoElement): void {
     if (pending.native === null)
       pending.native = requestNative(owner, video, state, pending, () => id);
   }
+}
+
+export function frameCallbacksHiddenFromPage(
+  video: HTMLVideoElement,
+): Pick<HTMLVideoElement, "requestVideoFrameCallback" | "cancelVideoFrameCallback"> {
+  const page = window as { __HF_EXPORT_RENDER_SEEK_CONFIG?: unknown };
+  const owner = page.__HF_EXPORT_RENDER_SEEK_CONFIG ? registry() : undefined;
+  if (!owner) return video;
+  return {
+    requestVideoFrameCallback: owner.request.bind(video),
+    cancelVideoFrameCallback: owner.cancel.bind(video),
+  };
 }
 
 /** Recovery must observe native frames even while authored callbacks still see staged pixels. */

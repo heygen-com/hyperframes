@@ -3682,8 +3682,8 @@ export class FrameLookupTable {
 
   getActiveFramePayloads(
     globalTime: number,
-  ): Map<string, { framePath: string; frameIndex: number }> {
-    const frames = new Map<string, { framePath: string; frameIndex: number }>();
+  ): Map<string, { framePath: string; frameIndex: number; mediaTime: number }> {
+    const frames = new Map<string, { framePath: string; frameIndex: number; mediaTime: number }>();
     this.refreshActiveSet(globalTime);
     for (const videoId of this.activeVideoIds) {
       const video = this.videos.get(videoId);
@@ -3700,7 +3700,8 @@ export class FrameLookupTable {
       if (frameIndex == null) continue;
       const framePath = video.extracted.framePaths.get(frameIndex);
       if (!framePath) continue;
-      frames.set(videoId, { framePath, frameIndex });
+      const mediaTime = video.mediaStart + frameIndex / video.extracted.fps;
+      frames.set(videoId, { framePath, frameIndex, mediaTime });
     }
     return frames;
   }

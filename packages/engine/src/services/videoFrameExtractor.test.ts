@@ -1377,6 +1377,15 @@ describe("FrameLookupTable", () => {
     expect(table.getFrame("hero", 3.0)).toBeNull();
   });
 
+  it("gives each frame's time in the video's own file", () => {
+    const hero = { id: "hero", src: "clip.webm", start: 1, end: 3, mediaStart: 0.5 };
+    const table = createFrameLookupTable(
+      [{ ...hero, loop: false, hasAudio: false }],
+      [fakeExtracted(60, 30)],
+    );
+    expect(table.getActiveFramePayloads(1.5).get("hero")?.mediaTime).toBeCloseTo(1);
+  });
+
   it("holds the last frame across the tail when the source is shorter than the window", () => {
     // clip [0,5] with only 1s of source (30 @ 30fps). The authored slot is the
     // visibility contract, so the final source frame fills its remaining tail.

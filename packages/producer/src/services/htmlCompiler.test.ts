@@ -25,6 +25,7 @@ import {
   detectAncestorBackgroundImage,
   detectRenderModeHints,
   detectShaderTransitionUsage,
+  detectVideoPixelReads,
   detectThreeDTransformUsage,
   discoverMediaFromBrowser,
   discoverAudioVolumeAutomationFromTimeline,
@@ -1804,6 +1805,71 @@ describe("detectShaderTransitionUsage", () => {
 </body></html>`;
 
     expect(detectShaderTransitionUsage(html)).toBe(false);
+  });
+});
+
+describe("detectVideoPixelReads", () => {
+  const page = (script: string) => `<html><body><video src="a.mp4"></video>${script}</body></html>`;
+
+  it.each([
+    "ctx.drawImage(video, 0, 0)",
+    "gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, video)",
+    "new THREE.VideoTexture(video)",
+    "new THREE.Texture(video)",
+    "PIXI.Texture.from(video)",
+    "regl.texture({ data: video })",
+    "new Konva.Image({ image: video })",
+  ])("finds %s", (call) => {
+    expect(detectVideoPixelReads(page(`<script>${call}</script>`), "/nowhere")).toBe(true);
+  });
+
+  it.each([
+    "if (video.readyState >= 2) place(video.videoWidth)",
+    "// ctx.drawImage(video, 0, 0)",
+    'document.querySelector(".paper-texture").remove()',
+  ])("leaves a page alone that only has %s", (code) => {
+    expect(detectVideoPixelReads(page(`<script>${code}</script>`), "/nowhere")).toBe(false);
+  });
+
+  it("does not take data-src for the script's file", () => {
+    const script = `<script data-src="old.js">ctx.drawImage(video, 0, 0)</script>`;
+    expect(detectVideoPixelReads(page(script), "/nowhere")).toBe(true);
+  });
+
+  it("marks the compiled page", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-video-reads-"));
+    const compiled = async (script: string) => {
+      const entry = join(dir, "index.html");
+      const root = `<div data-composition-id="main" data-width="64" data-height="64" data-start="0" data-duration="1"></div>`;
+      writeFileSync(
+        entry,
+        `<!doctype html><html><body>${root}<script>${script}</script></body></html>`,
+      );
+      return (await compileForRender(dir, entry, dir)).html;
+    };
+    try {
+      expect(await compiled("ctx.drawImage(video, 0, 0)")).toContain("<html data-hf-reads-video");
+      expect(await compiled("video.videoWidth")).not.toContain("data-hf-reads-video");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("reads the project's own script files and not its libraries", () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-video-reads-"));
+    try {
+      for (const file of ["main.js", "lottie.min.js"])
+        writeFileSync(join(dir, file), "ctx.drawImage(video, 0, 0)");
+      const has = (src: string) =>
+        detectVideoPixelReads(page(`<script src="${src}"></script>`), dir);
+      expect(has("main.js?v=2")).toBe(true);
+      expect(has("lottie.min.js")).toBe(false);
+      expect(has("missing.js")).toBe(false);
+      expect(has("../main.js")).toBe(false);
+      expect(has("https://cdn.example.com/main.js")).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

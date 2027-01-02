@@ -1,7 +1,7 @@
 /**
- * Patches GPU texture-upload paths so that video-backed effects work in both
- * preview and render mode — for WebGPU (`GPUQueue.copyExternalImageToTexture`)
- * and WebGL (`texImage2D` / `texSubImage2D`).
+ * Patches the calls that read a `<video>`'s pixels so that video-backed effects work in both
+ * preview and render mode — 2D canvas (`drawImage`, `createPattern`), `createImageBitmap`,
+ * WebGPU and WebGL (`texImage2D` / `texSubImage2D`).
  *
  * During render, the engine's video-frame injector replaces each `<video>`
  * with a pre-decoded `<img class="__render_frame__">` sibling. Chrome's
@@ -43,26 +43,108 @@ function resolveRenderFrameImage(
   if (byId && byId.complete && byId.naturalWidth > 0) {
     return byId;
   }
-  return getPausedVideoFrame(video);
+  const paused = getPausedVideoFrame(video);
+  if (!paused) warnWhenStuckOffTimeline(video);
+  return paused;
 }
 
+/** Where an off-timeline video and the film were at the first read; null once judged. */
+const firstReads = new WeakMap<HTMLVideoElement, { at: number; filmTime: number } | null>();
+
+/** True once, when the film has moved since the first read and the video has not. */
+function stayedOnOneFrame(video: HTMLVideoElement, filmTime: number): boolean {
+  const first = firstReads.get(video);
+  if (first === undefined) firstReads.set(video, { at: video.currentTime, filmTime });
+  if (!first || first.filmTime === filmTime) return false;
+  firstReads.set(video, null);
+  return first.at === video.currentTime;
+}
+
+/** An export only moves videos on the timeline; any other stays still unless the page seeks it. */
+function warnWhenStuckOffTimeline(video: HTMLVideoElement): void {
+  if (!window.__HF_EXPORT_RENDER_SEEK_CONFIG || video.hasAttribute("data-start")) return;
+  if (!stayedOnOneFrame(video, window.__player?.getTime() ?? 0)) return;
+  const name = video.id || video.currentSrc || "no id";
+  console.warn(
+    `[hyperframes] A canvas reads a video that is not on the timeline (${name}), so it stays on one frame in the export. Put the <video> in the page with data-start and data-duration.`,
+  );
+}
+
+/** Frames may be extracted smaller than the video; page coordinates are in the video's own pixels. */
+function frameScale(video: HTMLVideoElement, frame: HTMLImageElement | HTMLCanvasElement) {
+  if (!isImageElement(frame) || !video.videoWidth || !video.videoHeight) return null;
+  const x = frame.naturalWidth / video.videoWidth;
+  const y = frame.naturalHeight / video.videoHeight;
+  return x === 1 && y === 1 ? null : { x, y };
+}
+
+function drawArguments(args: unknown[], video: HTMLVideoElement): unknown[] {
+  const frame = resolveRenderFrameImage(video);
+  if (!frame) return args;
+  const scale = frameScale(video, frame);
+  const [, a, b, c, d, ...dest] = args as [unknown, number, number, number, number, ...number[]];
+  if (!scale || args.length === 5) return [frame, ...args.slice(1)];
+  if (args.length === 3) return [frame, a, b, video.videoWidth, video.videoHeight];
+  return [frame, a * scale.x, b * scale.y, c * scale.x, d * scale.y, ...dest];
+}
+
+/** The frame to read in place of `video`, at the video's own size. */
+function fullSizeFrame(video: HTMLVideoElement): HTMLImageElement | HTMLCanvasElement | null {
+  const frame = resolveRenderFrameImage(video);
+  if (!frame || !frameScale(video, frame)) return frame;
+  const canvas = document.createElement("canvas");
+  canvas.width = video.videoWidth;
+  canvas.height = video.videoHeight;
+  canvas.getContext("2d")?.drawImage(frame, 0, 0, canvas.width, canvas.height);
+  return canvas;
+}
+
+type PatchedMethod = ((...args: unknown[]) => unknown) & { __hfVideoPatched?: boolean };
+
+/** Replaces `owner[name]` with a version whose arguments go through `swap` when the first is a video. */
+function patchVideoReader(
+  owner: object | undefined,
+  name: string,
+  swap: (args: unknown[], video: HTMLVideoElement) => unknown[],
+): void {
+  const methods = owner as Record<string, PatchedMethod | undefined> | undefined;
+  const original = methods?.[name];
+  if (!methods || typeof original !== "function" || original.__hfVideoPatched) return;
+  const patched: PatchedMethod = function (this: unknown, ...args: unknown[]) {
+    return original.apply(this, isVideoElement(args[0]) ? swap(args, args[0]) : args);
+  };
+  patched.__hfVideoPatched = true;
+  methods[name] = patched;
+}
+
+const withFullSizeFrame = (args: unknown[], video: HTMLVideoElement): unknown[] => [
+  fullSizeFrame(video) ?? video,
+  ...args.slice(1),
+];
+
 export function patchCanvasVideoFrameCompat(): void {
+  patchVideoReader(globalThis, "createImageBitmap", withFullSizeFrame);
   for (const ctor of [
     globalThis.CanvasRenderingContext2D,
     globalThis.OffscreenCanvasRenderingContext2D,
   ]) {
-    if (!ctor?.prototype?.drawImage) continue;
-    const original = ctor.prototype.drawImage as ((...args: unknown[]) => void) & {
-      __hfVideoPatched?: boolean;
-    };
-    if (original.__hfVideoPatched) continue;
-    const patched = function (this: unknown, ...args: unknown[]) {
-      if (isVideoElement(args[0])) args[0] = getPausedVideoFrame(args[0]) ?? args[0];
-      original.apply(this, args);
-    };
-    patched.__hfVideoPatched = true;
-    ctor.prototype.drawImage = patched;
+    patchVideoReader(ctor?.prototype, "drawImage", drawArguments);
+    patchVideoReader(ctor?.prototype, "createPattern", withFullSizeFrame);
   }
+}
+
+const externalFrames = new WeakMap<HTMLVideoElement, { src: string; frame: VideoFrame }>();
+
+/** A `VideoFrame` of the injected picture, kept open until the next one: the GPU reads it after the call. */
+function injectedExternalFrame(video: HTMLVideoElement): VideoFrame | null {
+  const image = resolveRenderFrameImage(video);
+  if (!image || !isImageElement(image) || typeof VideoFrame === "undefined") return null;
+  const held = externalFrames.get(video);
+  if (held?.src === image.src) return held.frame;
+  held?.frame.close();
+  const frame = new VideoFrame(image, { timestamp: 0 });
+  externalFrames.set(video, { src: image.src, frame });
+  return frame;
 }
 
 export function patchExternalVideoTextureCompat(): void {
@@ -79,7 +161,7 @@ export function patchExternalVideoTextureCompat(): void {
   if (!ctor || typeof original !== "function" || original.__hfVideoPatched) return;
   const patched = function (this: unknown, descriptor: Record<string, unknown>) {
     const frame = isVideoElement(descriptor.source)
-      ? getPausedExternalVideoFrame(descriptor.source)
+      ? (getPausedExternalVideoFrame(descriptor.source) ?? injectedExternalFrame(descriptor.source))
       : null;
     return original.call(this, frame ? { ...descriptor, source: frame } : descriptor);
   };
