@@ -459,6 +459,18 @@ describe("T6c — keyframe write ops", () => {
     expect(result).not.toContain('"0%"');
   });
 
+  it.each([", duration: 3.3", ""])(
+    "addKeyframeToScript converts steps of 1.1 s and 2.2 s with a 3.3 s total (outer %j)",
+    (outer) => {
+      const script = `const tl = gsap.timeline({ paused: true });
+tl.to("#box", { keyframes: [{ x: 100, duration: 1.1 }, { x: 200, duration: 2.2 }]${outer} }, 0);`;
+      const id = parseGsapScriptAcorn(script).animations[0]!.id;
+      expect(addKeyframeToScript(script, id, 50, { x: 150 }).split("\n")[1]).toBe(
+        'tl.to("#box", { keyframes: { "33.3%": { x: 100 }, "50%": { x: 150 }, "100%": { x: 200 }, easeEach: "none" }, duration: 3.3 }, 0);',
+      );
+    },
+  );
+
   it("addKeyframeToScript inserts new percentage in sorted order", () => {
     const result = addKeyframeToScript(SCRIPT_D, "#box-to-200-visual", 25, { opacity: 0.3 });
     expect(result).toContain('"25%"');

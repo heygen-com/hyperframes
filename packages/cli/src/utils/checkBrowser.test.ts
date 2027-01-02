@@ -256,10 +256,13 @@ it.each(["available", "unavailable", "page crash"] as const)(
     const page = fakePage();
     const samples: number[] = [];
     const replay = await import("./restoredFrame.js");
-    vi.spyOn(replay, "replaySampler").mockReturnValue(async (time) => {
-      if (!samples.length) order.push("replay");
-      samples.push(time);
-      return available ? WHITE_PNG : undefined;
+    vi.spyOn(replay, "replaySampler").mockReturnValue({
+      stillFrame: async () => undefined,
+      restoredFrame: async (time) => {
+        if (!samples.length) order.push("replay");
+        samples.push(time);
+        return available ? WHITE_PNG : undefined;
+      },
     });
     page.close.mockImplementation(async () => {
       await Promise.resolve();

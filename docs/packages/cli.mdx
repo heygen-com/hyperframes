@@ -580,7 +580,7 @@ npx hyperframes transcribe video.mp4 --to vtt
 | `--dir, -d`       | Output project directory (default: directory containing the input file)                                                                                                                            |
 | `--engine, -e`    | ASR engine: `auto` (default — Parakeet if installed and the language is one of its 25, else whisper), `parakeet` (fails if Parakeet is missing, broken, or lacks the `--language`), or `whisper`. Under `auto` or `parakeet`, a `--language` other than English runs whisper when it is installed, with a note, because Parakeet detects the language itself |
 | `--model, -m`     | Whisper model (default `small.en`): `tiny.en`, `base.en`, `small.en`, `medium.en`, `small`, `medium`, `large-v3`                                                                                                       |
-| `--language, -l`  | Language code (`en`, `es`, `ja`, …). Whisper transcribes as this language; Parakeet detects the language itself, so it only takes a non-English `--language` when whisper is not installed. |
+| `--language, -l`  | Language code (`en`, `es`, `ja`, …). A region, as in `pt-BR`, is accepted and ignored. Whisper transcribes as this language; Parakeet detects the language itself, so it only takes a non-English `--language` when whisper is not installed. |
 | `--to`            | Write an `srt` or `vtt` sidecar: from a transcript file it exports instead of importing; from audio or video it is written beside `transcript.json`, with cues for languages without spaces grouped, which exporting that `transcript.json` later may split differently |
 | `--output, -o`    | Where the exported SRT/VTT goes                                                                                                                                                                    |
 | `--preserve-cues` | Keep each transcript entry as its own caption cue, skipping word-level grouping                                                                                                                    |
@@ -1820,14 +1820,18 @@ text are exempt from the text rules. `dead_stretch` never counts the film's
 last 3 s (a held end card) or time when an element marked `data-hold` is on
 screen, and it stays quiet when `sweep_static` already reports the sweep or a
 whole-composition `keepsMoving` assertion sets its own limit.
-Check replays only possible holds, loading a fresh page and seeking once per
-sample. It repeats the first frame, then samples every 0.5 s (1.5 s for spans
-over 12 s), stops at the first frame it cannot use, and repeats the first frame
-once more if anything changed. Each seek gets 500 ms of virtual time to settle.
-Register asynchronous paint with the seek completion hook. Changes between
-samples or after settling can be missed. Replay has a 30 s capture budget per
-check. If the budget runs out, a frame cannot be captured, or the first frame
-differs on replay, `hold_unverified` asks for a preview check at info level.
+Check replays only possible holds. It first moves one fresh page through all the
+samples, in order. The hold stands if every picture is the same, the page then
+shows something else just outside the hold, and a second fresh page shows the
+same last frame. Otherwise, or if the film never changes before its last 3 s,
+check loads a fresh page and seeks once per sample. It repeats the first frame,
+then samples every 0.5 s (1.5 s for spans over 12 s), stops at the first frame
+it cannot use, and repeats the first frame once more if anything changed. Each
+seek gets 500 ms of virtual time to settle. Register asynchronous paint with the
+seek completion hook. Changes between samples or after settling can be missed.
+Replay has a 30 s capture budget per check, and the first pass has 5 s of its
+own. If the 30 s run out, a frame cannot be captured, or the first frame differs
+on replay, `hold_unverified` asks for a preview check at info level.
 
 `blank_span` never counts a blank that opens or ends the film, one beside a fade
 (content below full opacity an 8 fps step outside it), a full-bleed card or cover
@@ -2003,8 +2007,9 @@ npx hyperframes snapshot my-project/boards/plan.html
 | `--json`                | Print one envelope: `frames` with path, time and (under `--review`) role and label, the contact sheets, and under `--review` the scenes, beats and seams behind them. Progress goes to stderr. |
 | `--elements <file>`     | Write a JSON file listing the visible elements of each frame: `{version, frames[{path, time, width, height, elements[{kind, tag, selector, label, box}]}]}`. `kind` is `text`, `media` or `block`; `label` is the element's own text, with a space where a line break or block splits it (up to 120 characters), or `null`; `box` is `[x0, y0, x1, y1]` as fractions of the frame, clipped to it. Text and block boxes cover the painted text; every box is cropped by the overflow, clip-path and gradient mask around it, and an element that paints nothing is left out. A `<video>` is listed as itself. Choose a separate file without an `.html` or `.htm` extension. Snapshot removes a previous elements list at the start of the run and refuses to replace other files. Not with `--zoom`. |
 | `--describe`            | Off by default. Sends each frame to Gemini and writes `descriptions.md`. Needs `GEMINI_API_KEY` or `GOOGLE_API_KEY`. A bare `--describe` uses the default prompt; `--describe "<question>"` asks your own. Put the project directory before a bare `--describe`. |
-| `--timeout`             | Ms to wait for the runtime (default 5000)                                                                                                                           |
-| `--browser-gpu`, `--proxy` | Same meaning as on [`check`](#check)                                                                                                                             |
+| `--timeout`             | Ms to wait for the composition to become render-ready, and for each still's seek to settle (default 45000, as `check` and `render`)                                  |
+| `--browser-gpu`         | Same meaning as on [`check`](#check)                                                                                                                                |
+| `--proxy`               | Serve browser-playable copies of browser-hostile video codecs to the snapshot page (default: off, unlike `check`: frames come from FFmpeg, and each copy transcodes the whole clip) |
 
 Full-frame PNGs use the composition’s declared width and height, capped at 4096 pixels
 per side. If either dimension is missing or invalid, the viewport defaults to 1920×1080.
