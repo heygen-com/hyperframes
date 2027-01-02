@@ -37,6 +37,8 @@ const PAGES: Record<string, string> = {
   "an overlay after a wrapper that isolates raised scenes": `<div style="height:40px;will-change:transform">${scene("z-index:5")}</div><div style="${abs}"></div>`,
   "a backdrop drawn by ::before": `<style>#r::before{content:"";${abs}}</style>${scene()}`,
   "an overlay drawn by ::after": `<style>#r::after{content:"";${abs}}</style>${scene()}`,
+  "an overlay in flow after a scene in flow": `<section id="a"><div style="width:70px;height:40px;background:#f00"></div></section><div style="margin:-40px 0 0 40px;width:60px;height:40px;background:#00f"></div>`,
+  "a backdrop under scenes that lie behind their wrapper": `<div style="${abs}z-index:-2"></div><div style="position:absolute;inset:0">${scene("z-index:-1")}</div>`,
   "another scene that no transition names": `<section id="c" class="scene" style="${abs}"></section>${scene()}`,
   "an earlier overlay raised by grid": `<div style="display:grid;height:40px"><div style="grid-area:1/1;margin-left:40px;width:60px;background:#00f;z-index:2"></div>${scene()}</div>`,
 };
@@ -91,6 +93,12 @@ describe.skipIf(!hasBrowser)("applySceneMask", () => {
     await open(`<div style="${abs}"></div>${scene()}`);
     await applySceneMask(page, "b", "a");
     expect(await pixels(page)).toEqual({ onScene: BLUE, beside: BLUE });
+  });
+
+  it("hides an overlay beside an empty scene, as beside the one it blends with", async () => {
+    await open(`${scene("visibility:hidden")}<div style="${abs}"></div>`);
+    await applySceneMask(page, "a", "b");
+    expect((await pixels(page)).beside).toBe("255,255,255");
   });
 
   it("keeps every element that carries the scene's id", async () => {
