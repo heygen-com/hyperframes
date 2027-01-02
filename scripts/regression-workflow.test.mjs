@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawn, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   chmodSync,
@@ -16,6 +16,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import picomatch from "picomatch";
 import { parse } from "yaml";
 
 const root = join(import.meta.dirname, "..");
@@ -351,3 +352,29 @@ test(
     assert.doesNotMatch(res.stdout, /attempt 1 of 3/);
   },
 );
+
+test("the regression filter covers Dockerfile.test inputs and skips unrelated docs", () => {
+  const filter = workflow.jobs.changes.steps.find((step) => step.id === "filter");
+  const matches = picomatch(parse(filter.with.filters).code, { dot: true });
+  const sources = [];
+  for (const line of readFileSync(join(root, "Dockerfile.test"), "utf8").split("\n")) {
+    const [instruction, ...paths] = line.trim().split(/\s+/);
+    if (instruction.toUpperCase() !== "COPY") continue;
+    assert.ok(
+      paths.length >= 2 && paths.every((path) => /^[\w.][\w./-]*$/.test(path)),
+      `Unsupported Dockerfile.test COPY syntax: ${line}`,
+    );
+    sources.push(...paths.slice(0, -1));
+  }
+  assert.ok(sources.length > 0, "No Dockerfile.test COPY sources found");
+  const files = execFileSync("git", ["ls-files", "-z", "--error-unmatch", "--", ...sources], {
+    cwd: root,
+    encoding: "utf8",
+  })
+    .split("\0")
+    .filter(Boolean);
+  for (const path of ["Dockerfile.test", "Dockerfile.test.dockerignore", ...files]) {
+    assert.ok(matches(path), path);
+  }
+  assert.equal(matches("docs/catalog/blocks/bar-chart-race.mdx"), false);
+});
