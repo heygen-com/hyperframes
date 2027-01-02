@@ -1931,6 +1931,7 @@ it("addresses colliding scene videos by the capture page's render identity", asy
     if (calls === 2) return { loaded: [], errored: [], unused: [] };
     if (calls === 3) return 20;
     if (calls === 4) return true;
+    if (calls > 5) return [];
     ids = (fn() as Array<{ id: string }>).map((video) => video.id);
     throw new Error("candidate witness captured");
   });
