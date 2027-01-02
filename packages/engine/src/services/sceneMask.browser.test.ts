@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import puppeteer, { type Browser, type Page } from "puppeteer-core";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { resolveHeadlessShellPath } from "./browserManager.js";
-import { applySceneMask, removeSceneMask } from "./sceneMask.js";
+import { applySceneAloneMask, applySceneMask, removeSceneMask } from "./sceneMask.js";
 import { decodePng } from "../utils/alphaBlit.js";
 import { closeTestChrome } from "./__fixtures__/loopback.js";
 
@@ -105,6 +105,38 @@ describe.skipIf(!hasBrowser)("applySceneMask", () => {
     await open(`<div><b id="a"></b></div>${scene()}`);
     await applySceneMask(page, "a", "b");
     expect((await pixels(page)).onScene).toBe(RED);
+  });
+
+  it("hides the other scene although it holds an element with this scene's id", async () => {
+    await open(scene().replace(/opacity:0"><\/section>$/, `"><b id="a"></b></section>`));
+    await applySceneMask(page, "a", "b");
+    expect((await pixels(page)).onScene).toBe(RED);
+  });
+
+  it("keeps a backdrop whose wrapper paints above the scene", async () => {
+    const logo = `<i style="position:absolute;left:0;top:0;width:60px;height:40px;background:#ff0"></i>`;
+    await open(
+      `${scene()}<div style="position:absolute;inset:0"><div style="${abs}z-index:-1"></div>${logo}</div>`,
+    );
+    await applySceneMask(page, "a", "b");
+    expect(await pixels(page)).toEqual({ onScene: RED, beside: BLUE });
+  });
+
+  it("leaves a scene alone hidden when it is hidden itself", async () => {
+    await open(`<div style="${abs}"></div>${scene()}<style>#a{visibility:hidden}</style>`);
+    await applySceneAloneMask(page, "a");
+    expect((await pixels(page)).onScene).toBe("255,255,255");
+  });
+
+  it("shows a scene alone over nothing, without what it hides itself", async () => {
+    const hidden = `<i style="position:absolute;inset:0;background:#0f0;visibility:hidden"></i></section>`;
+    const html = `<style>body{background:#00f}</style><div style="${abs}"></div>${scene()}<div style="${abs}"></div>`;
+    await open(html.replace("</section>", hidden));
+    const before = await pixels(page);
+    await applySceneAloneMask(page, "a");
+    expect(await pixels(page)).toEqual({ onScene: RED, beside: "255,255,255" });
+    await removeSceneMask(page);
+    expect(await pixels(page)).toEqual(before);
   });
 
   it("keeps the other scene's elements hidden even if they set their own visibility", async () => {

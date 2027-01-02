@@ -73,10 +73,9 @@ describe.skipIf(NO_FFMPEG || !beginFrameRunsOn(process.platform, false))(
         transitionFrames: CHUNK_FRAMES - FRAMES_BEFORE_TRANSITION,
         precapturedFrames: FRAMES_BEFORE_TRANSITION,
       });
-      // A transition frame screenshots its two scenes at most; a normal frame none.
-      expect(layeredPerf.domLayerCaptures).toBeLessThanOrEqual(
-        2 * (CHUNK_FRAMES - FRAMES_BEFORE_TRANSITION),
-      );
+      // A transition frame screenshots its two scenes, a normal frame none. The incoming scene is still
+      // invisible on the first one, so what lies under it is captured too.
+      expect(layeredPerf.domLayerCaptures).toBe(2 * (CHUNK_FRAMES - FRAMES_BEFORE_TRANSITION) + 1);
     }, 600_000);
 
     it("captures every frame on the layered path when the fast pass fails", async () => {

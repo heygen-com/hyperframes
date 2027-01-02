@@ -26,6 +26,7 @@ import {
   TRANSITIONS,
   captureAlphaPng,
   applyDomLayerMask,
+  applySceneAloneMask,
   applySceneMask,
   removeSceneMask,
   removeDomLayerMask,
@@ -755,16 +756,35 @@ async function captureHdrCoverage(
   return coverage;
 }
 
-/** An SDR frame is the page itself; given a scene, the page with that scene and what lies under it. */
+interface SceneOfTransition {
+  sceneId: string;
+  otherSceneId: string;
+}
+
+const PLAIN_PAGE: PageMask = { apply: async () => {}, remove: async () => {} };
+const sceneAlone = ({ sceneId }: SceneOfTransition): PageMask => ({
+  apply: (page) => applySceneAloneMask(page, sceneId),
+  remove: removeSceneMask,
+});
+const sceneOverPage = ({ sceneId, otherSceneId }: SceneOfTransition): PageMask => ({
+  apply: (page) => applySceneMask(page, sceneId, otherSceneId),
+  remove: removeSceneMask,
+});
+
+function coversFrame(rgba: Uint8Array): boolean {
+  for (let i = 3; i < rgba.length; i += 4) if (rgba[i] !== 255) return false;
+  return true;
+}
+
+/** An SDR frame is the page itself; given a scene, that scene, over what lies under it where it shows. */
 export async function drawPage(
   ctx: HdrCompositeContext,
   canvas: Buffer,
   time: number,
   alpha?: AlphaPlane,
-  scene?: { sceneId: string; otherSceneId: string },
+  scene?: SceneOfTransition,
 ): Promise<void> {
   const { domSession, width, height, hdrPerf } = ctx;
-  if (hdrPerf) hdrPerf.domLayerCaptures += 1;
   await seekAndInject(
     domSession.page,
     time,
@@ -773,15 +793,13 @@ export async function drawPage(
     "domLayerSeekMs",
     "domLayerInjectMs",
   );
-  const png = await captureMaskedPng(
-    ctx,
-    {
-      apply: async (page) => scene && applySceneMask(page, scene.sceneId, scene.otherSceneId),
-      remove: async (page) => scene && removeSceneMask(page),
-    },
-    hdrPerf,
-  );
-  const rgba = timeHdrPhase(hdrPerf, "domPngDecodeMs", () => decodeLayerPng(png, width, height));
+  const capture = async (mask: PageMask) => {
+    if (hdrPerf) hdrPerf.domLayerCaptures += 1;
+    const png = await captureMaskedPng(ctx, mask, hdrPerf);
+    return timeHdrPhase(hdrPerf, "domPngDecodeMs", () => decodeLayerPng(png, width, height));
+  };
+  let rgba = await capture(scene ? sceneAlone(scene) : PLAIN_PAGE);
+  if (scene && !coversFrame(rgba)) rgba = await capture(sceneOverPage(scene));
   timeHdrPhase(hdrPerf, "domBlitMs", () =>
     blitRgba8OverRgb48le(rgba, canvas, width, height, ctx.compositeTransfer, alpha),
   );
