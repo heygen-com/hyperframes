@@ -1776,6 +1776,7 @@ export async function runEmbeddedMode(
     createStudioServer,
     loadPreviewServerBuildSignature,
     originForListeningAddress,
+    preloadStudioRenderModules,
     resolveStudioBundle,
   } = await import("../server/studioServer.js");
 
@@ -1806,7 +1807,10 @@ export async function runEmbeddedMode(
 
   // Compute everything that may throw before acquiring the fs.watch handle.
   // Once createStudioServer returns, every subsequent exit path must close it.
-  const serverBuildSignature = await loadPreviewServerBuildSignature();
+  const [serverBuildSignature] = await Promise.all([
+    loadPreviewServerBuildSignature(),
+    preloadStudioRenderModules().catch(() => {}),
+  ]);
   let listening: string | undefined;
   const {
     app,
