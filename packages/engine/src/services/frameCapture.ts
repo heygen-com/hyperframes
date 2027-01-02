@@ -28,6 +28,7 @@ import {
   COMPOSITION_SOURCE_URL,
   HF_HELD_POSTER_ATTR,
   MEDIA_RENDER_ID_ATTR,
+  PAGE_READS_VIDEO_ATTR,
   quantizeSeekTime,
   quantizeTimeToFrame,
   fpsToNumber,
@@ -1628,6 +1629,7 @@ async function installMediaPageHooks(page: Page, options: CaptureOptions): Promi
       options.skipReadinessVideoIds,
       MEDIA_RENDER_ID_ATTR,
       options.videoMetadataHints ?? [],
+      PAGE_READS_VIDEO_ATTR,
     );
   }
 }

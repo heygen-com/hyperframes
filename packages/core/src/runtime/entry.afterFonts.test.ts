@@ -97,17 +97,29 @@ describe("runtime entry: composition scripts after web fonts", () => {
     expect(document.querySelectorAll(`script[type="${AFTER_FONTS_SCRIPT_TYPE}"]`)).toHaveLength(0);
   });
 
-  it("tells the page an export's held videos have loaded after its DOMContentLoaded listeners ran", async () => {
-    window.__hfHeldVideosLoaded = () => (document.getElementById("log")!.textContent += "loaded ");
-    try {
-      serveFonts(Promise.resolve(), []);
-      mountDeferredScripts();
-      await parseThenLoad();
-      await vi.waitFor(() => expect(log()).toBe("a in-place b ready loaded "));
-    } finally {
-      delete window.__hfHeldVideosLoaded;
-    }
-  });
+  it.each([
+    ["with a canvas of its own", "<canvas></canvas>", "loaded "],
+    ["with only a grading canvas", '<canvas data-hf-ignore=""></canvas>', ""],
+  ])(
+    "after its DOMContentLoaded listeners, tells a page %s that an export's videos have loaded",
+    async (_page, canvas, told) => {
+      window.__hfHeldVideosLoaded = () =>
+        (document.getElementById("log")!.textContent += "loaded ");
+      document.documentElement.setAttribute("data-hf-reads-video", "");
+      try {
+        serveFonts(Promise.resolve(), []);
+        mountDeferredScripts();
+        document.body.insertAdjacentHTML("beforeend", canvas);
+        await parseThenLoad();
+        await vi.waitFor(() => expect(log()).toContain("ready"));
+        await new Promise((resolve) => setTimeout(resolve));
+        expect(log()).toBe(`a in-place b ready ${told}`);
+      } finally {
+        document.documentElement.removeAttribute("data-hf-reads-video");
+        delete window.__hfHeldVideosLoaded;
+      }
+    },
+  );
 
   it("deferred scripts read bound variable text, not the authored text", async () => {
     serveFonts(Promise.resolve(), []);

@@ -139,6 +139,19 @@ export function releasePausedVideoCallbacks(video: HTMLVideoElement): void {
   }
 }
 
+/** For the runtime's own drawing: an export must not take it for the page reading the video. */
+export function runtimeFrameCallbacks(
+  video: HTMLVideoElement,
+): Pick<HTMLVideoElement, "requestVideoFrameCallback" | "cancelVideoFrameCallback"> {
+  const page = window as { __HF_EXPORT_RENDER_SEEK_CONFIG?: unknown };
+  const owner = page.__HF_EXPORT_RENDER_SEEK_CONFIG ? registry() : undefined;
+  if (!owner) return video;
+  return {
+    requestVideoFrameCallback: owner.request.bind(video),
+    cancelVideoFrameCallback: owner.cancel.bind(video),
+  };
+}
+
 /** Recovery must observe native frames even while authored callbacks still see staged pixels. */
 export function observeNativeVideoFrames(
   video: HTMLVideoElement,

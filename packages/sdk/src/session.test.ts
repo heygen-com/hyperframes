@@ -709,6 +709,7 @@ describe("inline styles that declare a property more than once", () => {
     "color: red !important; color: blue",
     "display: -moz-box !important; display: block",
     "background: red; background-color: blue; background: green",
+    "color: red; /* margin: 0; */",
   ])("keeps every declaration of %s through an unrelated edit and its undo", async (style) => {
     const comp = await open(style);
     comp.setStyle("hf-title", { opacity: "0.5" });
@@ -724,6 +725,51 @@ describe("inline styles that declare a property more than once", () => {
     expect(styleOf(comp.serialize())).toBe("color: green; font-size: 48px");
     comp.undo();
     expect(styleOf(comp.serialize())).toBe("color: red !important; font-size: 48px");
+  });
+
+  it("ignores colons in comments when editing and undoing an inline property", async () => {
+    const style = "/* color: red; */ color /* theme: dark */: blue; font-size: 40px";
+    const comp = await open(style);
+    expect(comp.getElement("hf-title")?.inlineStyles.color).toBe("blue");
+    comp.setStyle("hf-title", { color: "green" });
+    expect(styleOf(comp.serialize())).toBe(style.replace("blue", "green"));
+    comp.undo();
+    expect(styleOf(comp.serialize())).toBe(style);
+    comp.setStyle("hf-title", { color: null });
+    expect(styleOf(comp.serialize())).toBe("/* color: red; */ /* theme: dark */; font-size: 40px");
+    comp.undo();
+    expect(comp.getElement("hf-title")?.inlineStyles.color).toBe("blue");
+    expect(styleOf(comp.serialize())).toContain("/* color: red; */ /* theme: dark */");
+  });
+
+  it.each([
+    [
+      ["marginLeft"],
+      "/* side: left */ margin-left: 5px; margin: 10px",
+      "/* side: left */; margin: 10px",
+    ],
+    [["marginLeft", "margin"], "margin-left: 5px; color: red; margin: 10px", "color: red"],
+    [["margin", "marginLeft"], "margin-left: 5px; margin: 10px; color: red", "color: red"],
+  ])(
+    "undo puts cleared %s back in order, so the same value wins",
+    async (props, style, cleared) => {
+      const comp = await open(style);
+      comp.setStyle("hf-title", Object.fromEntries(props.map((prop) => [prop, null])));
+      expect(styleOf(comp.serialize())).toBe(cleared);
+      comp.undo();
+      const order = (css = "") => css.replace(/\/\*.*?\*\/;?/g, "").trim();
+      expect(order(styleOf(comp.serialize()))).toBe(order(style));
+      comp.redo();
+      expect(styleOf(comp.serialize())).toBe(cleared);
+    },
+  );
+
+  it("keeps an unfinished comment after a new declaration and its undo", async () => {
+    const comp = await open("/* color: red");
+    comp.setStyle("hf-title", { color: "green" });
+    expect(styleOf(comp.serialize())).toBe("color: green; /* color: red");
+    comp.undo();
+    expect(styleOf(comp.serialize())).toBe("/* color: red");
   });
 
   it("undoes to an !important value even if browsers reject it", async () => {

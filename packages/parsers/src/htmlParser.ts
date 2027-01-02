@@ -23,6 +23,7 @@ import { assignHfIds } from "./hfIdAssignment.js";
 import { queryByAttr } from "./utils/cssSelector.js";
 import { removeAnimationsForSelectors } from "./gsapWriterAcorn.js";
 import { readClipTiming, writeClipTiming } from "./compositionContract.js";
+import { readMediaOffsetSeconds } from "./mediaDuration.js";
 
 const MEDIA_TYPES = new Set<string>(["video", "image", "audio"]);
 
@@ -376,8 +377,10 @@ export function parseHtml(html: string): ParsedHtml {
       if (!MEDIA_TYPES.has(type)) return;
 
       const src = el.getAttribute("src") || "";
-      const mediaStartTimeAttr = el.getAttribute("data-media-start");
-      const mediaStartTime = mediaStartTimeAttr ? parseFloat(mediaStartTimeAttr) : undefined;
+      const mediaStartTime =
+        el.hasAttribute("data-playback-start") || el.hasAttribute("data-media-start")
+          ? readMediaOffsetSeconds((name) => el.getAttribute(name))
+          : undefined;
       const sourceDurationAttr = el.getAttribute("data-source-duration");
       const sourceDuration = sourceDurationAttr ? parseFloat(sourceDurationAttr) : undefined;
       const isArollAttr = el.getAttribute("data-aroll");

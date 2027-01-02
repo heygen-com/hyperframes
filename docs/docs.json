@@ -1571,6 +1571,21 @@
       "permanent": true
     },
     {
+      "source": "/docs",
+      "destination": "/introduction",
+      "permanent": true
+    },
+    {
+      "source": "/docs/:slug*",
+      "destination": "/:slug*",
+      "permanent": true
+    },
+    {
+      "source": "/guides/telemetry",
+      "destination": "/privacy",
+      "permanent": true
+    },
+    {
       "source": "/quickstart-0",
       "destination": "/quickstart",
       "permanent": true

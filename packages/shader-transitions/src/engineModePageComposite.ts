@@ -192,6 +192,7 @@ export function installPageSideCompositor(options: PageCompositorInstallOptions)
 
   const glCanvas = document.createElement("canvas");
   glCanvas.id = PAGE_COMPOSITOR_CANVAS_ID;
+  glCanvas.setAttribute("data-hf-ignore", "");
   glCanvas.width = width;
   glCanvas.height = height;
   glCanvas.style.cssText =
@@ -274,6 +275,7 @@ export function installPageSideCompositor(options: PageCompositorInstallOptions)
   for (const s of [fromStaging, toStaging]) {
     s.width = width;
     s.height = height;
+    s.setAttribute("data-hf-ignore", "");
     markCaptureCanvas(s, form);
     s.style.cssText =
       "position:fixed;top:0;left:0;width:" +
@@ -331,6 +333,7 @@ export function installPageSideCompositor(options: PageCompositorInstallOptions)
     canvas.width = width;
     canvas.height = height;
     canvas.style.cssText = glCanvas.style.cssText;
+    canvas.setAttribute("data-hf-ignore", "");
     document.body.appendChild(canvas);
     overlays.push(canvas);
     return canvas;

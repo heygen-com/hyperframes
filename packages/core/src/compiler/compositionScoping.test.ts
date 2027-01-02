@@ -143,6 +143,45 @@ body { margin: 0; }
     expect(scoped).toContain('[data-composition-id="scene"] .title { opacity: 0; }');
   });
 
+  describe.each([false, true])("rules that start at the page (root on the host: %s)", (onHost) => {
+    const colorOf = (css: string) => {
+      const scoped = scopeCssToComposition(css, "scene", undefined, "card", {
+        compoundAuthoredRoot: onHost,
+        scopeRootSelectors: true,
+      });
+      const card = `<h1 class="title">Scene</h1>`;
+      const { window } = new JSDOM(`<style>${scoped}</style><h1 class="title" id="film">Film</h1>
+        ${
+          onHost
+            ? `<div data-composition-id="scene" data-hf-authored-id="card">${card}</div>`
+            : `<div data-composition-id="scene"><div class="card" data-hf-inner-root data-hf-authored-id="card">${card}</div></div>`
+        }`);
+      const color = (selector: string) =>
+        window.getComputedStyle(window.document.querySelector(selector)!).color;
+      return { scene: color("[data-composition-id] .title"), film: color("#film") };
+    };
+    const black = colorOf("").film;
+
+    it.each([
+      "body .title",
+      "html body .title",
+      ":root .title",
+      "body #card .title",
+      "body > #card .title",
+      "html > body > #card > .title",
+    ])("style the scene and nothing else in the film: %s", (selector) => {
+      expect(colorOf(`${selector} { color: red; }`)).toEqual({
+        scene: "rgb(255, 0, 0)",
+        film: black,
+      });
+    });
+
+    it("keep their weight against the scene's other rules", () => {
+      const css = `html body .title { color: red; } body .title { color: lime; } .title { color: blue; }`;
+      expect(colorOf(css).scene).toBe("rgb(255, 0, 0)");
+    });
+  });
+
   it("does not scope the universal selector even with scopeRootSelectors", () => {
     const scoped = scopeCssToComposition(
       `* { box-sizing: border-box; }`,
@@ -1660,6 +1699,58 @@ describe("wrapScopedCompositionScript — authored source delimiters", () => {
     expect(authored.trim()).toBe("draw();");
     expect(wrapped).toContain("__timelines");
     expect(wrapped.replace(authored, "")).toContain("__timelines");
+  });
+});
+
+describe("wrapScopedCompositionScript — timeline registry assignment", () => {
+  function registryAfter(script: string, mountedAs: string, registry: Record<string, string>) {
+    const dom = new JSDOM(`<div data-composition-id="${mountedAs}"></div>`, {
+      runScripts: "outside-only",
+    });
+    dom.window.eval(`window.__timelines = ${JSON.stringify(registry)};`);
+    dom.window.eval(
+      wrapScopedCompositionScript(
+        script,
+        "card",
+        undefined,
+        `[data-composition-id="${mountedAs}"]`,
+        mountedAs,
+      ),
+    );
+    return JSON.parse(dom.window.eval("JSON.stringify(window.__timelines)"));
+  }
+
+  it.each([
+    ["an object literal", `window.__timelines = { card: "own" };`],
+    ["an empty reset", `window.__timelines = {}; window.__timelines.card = "own";`],
+    ["a spread", `window.__timelines = { ...window.__timelines, card: "own" };`],
+    [
+      "repeated spreads",
+      `window.__timelines = { ...window.__timelines, card: "old" };
+       window.__timelines = { ...window.__timelines, card: "own" };`,
+    ],
+  ])("keeps the timelines of the host and other mounts after %s", (_, script) => {
+    expect(registryAfter(script, "card", { main: "host" })).toEqual({ main: "host", card: "own" });
+    expect(registryAfter(script, "card__hf2", { main: "host", card: "first" })).toEqual({
+      main: "host",
+      card: "first",
+      card__hf2: "own",
+    });
+  });
+
+  it("lists each mount before the scene's shared name, so the runtime plays it with its host", () => {
+    const mount = (timeline: string, mountedAs: string, registry: Record<string, string>) =>
+      registryAfter(`window.__timelines = { card: "${timeline}" };`, mountedAs, registry);
+    const first = mount("one", "card__hf1", { main: "host" });
+    const both = mount("two", "card__hf2", first);
+    expect(both).toEqual({ main: "host", card__hf1: "one", card__hf2: "two", card: "one" });
+    const names = Object.keys(both);
+    expect(names.indexOf("card__hf1")).toBeLessThan(names.indexOf("card"));
+  });
+
+  it("registers a timeline written through a kept reference", () => {
+    const script = `const registry = window.__timelines = {}; registry.card = "own";`;
+    expect(registryAfter(script, "card", { main: "host" })).toEqual({ main: "host", card: "own" });
   });
 });
 

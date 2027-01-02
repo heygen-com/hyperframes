@@ -61,6 +61,7 @@ import { swallow } from "./diagnostics";
 import { createRecordFilter } from "./mutationRecords";
 import { findInjectedRenderFrame } from "./renderFrameSibling";
 import { getPausedVideoFrame } from "./pausedVideoFrames";
+import { runtimeFrameCallbacks } from "./pausedVideoCallbacks";
 import {
   isCanvasElement,
   isElementNode,
@@ -3998,7 +3999,7 @@ function cancelScheduledFrame(entry: ColorGradingEntry): void {
     entry.animationFrame = null;
   }
   if (entry.videoFrameHandle !== null && isVideoElement(entry.element)) {
-    const videoFrameHost: VideoFrameCallbackHost = entry.element;
+    const videoFrameHost: VideoFrameCallbackHost = runtimeFrameCallbacks(entry.element);
     videoFrameHost.cancelVideoFrameCallback?.(entry.videoFrameHandle);
     entry.videoFrameHandle = null;
   }
@@ -4008,7 +4009,7 @@ function scheduleVideoDraw(entry: ColorGradingEntry): void {
   if (entry.destroyed || !isVideoElement(entry.element)) return;
   if (entry.videoFrameHandle !== null || entry.animationFrame !== null) return;
   const video = entry.element;
-  const videoFrameHost: VideoFrameCallbackHost = video;
+  const videoFrameHost: VideoFrameCallbackHost = runtimeFrameCallbacks(video);
   if (typeof videoFrameHost.requestVideoFrameCallback === "function") {
     entry.videoFrameHandle = videoFrameHost.requestVideoFrameCallback(() => {
       entry.videoFrameHandle = null;

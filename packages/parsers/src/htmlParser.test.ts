@@ -451,6 +451,14 @@ describe("parseHtml", () => {
     }
   });
 
+  it("distinguishes an explicit zero in-point from an omitted one", () => {
+    const { elements } = parseHtml(`
+      <audio data-start="0" data-playback-start="0" data-media-start="8"></audio>
+      <audio data-start="1"></audio>
+    `);
+    expect(elements).toMatchObject([{ mediaStartTime: 0 }, { mediaStartTime: undefined }]);
+  });
+
   it("extracts data-keyframes attribute", () => {
     const keyframes = JSON.stringify([
       { id: "kf1", time: 0, properties: { opacity: 0 } },
