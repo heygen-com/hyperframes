@@ -44,8 +44,7 @@ describe("normalizeErrorMessage", () => {
 
   it("keeps a crashed page's honest message through a wrapping error", () => {
     const crashed = new PageCrashedError(new Error("Page crashed!"));
-    expect(normalizeErrorMessage(crashed)).toContain("--workers 1");
-    expect(normalizeErrorMessage(crashed)).toContain("--low-memory-mode");
+    expect(normalizeErrorMessage(crashed)).toBe(crashed.message);
     expect(normalizeErrorMessage(new Error("Target closed", { cause: crashed }))).toBe(
       crashed.message,
     );
