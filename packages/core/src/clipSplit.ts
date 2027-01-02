@@ -2,6 +2,7 @@ import { parse as parseJs, tokenizer as tokenizeJs, tokTypes } from "acorn";
 import postcss from "postcss";
 import { assignHfIds, walkCompositionDescendants } from "@hyperframes/parsers/hf-ids";
 import { readMediaOffsetSeconds, readPlaybackRate } from "@hyperframes/parsers/media-duration";
+import { updateAnchoredClips } from "@hyperframes/parsers/reference-resolver";
 import { parseCss } from "@hyperframes/parsers/postcss";
 import { mountsComposition } from "@hyperframes/parsers/sub-composition-validity";
 import {
@@ -906,6 +907,7 @@ export function applySplit(
     script.textContent = retargetCopiedScript(script.textContent ?? "", ids, composition);
   const timed = plan.timedMediaSelector ? copy.querySelector(plan.timedMediaSelector)! : copy;
   retime(plan, timed);
+  updateAnchoredClips(document, [plan.timed]);
   el.after(copy);
   assignHfIds(idScopeOf(el), document);
   const names = { ids, hfIds: hfIdNames(pairs) };

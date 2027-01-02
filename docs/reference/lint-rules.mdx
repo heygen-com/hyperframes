@@ -102,6 +102,8 @@ Source: `packages/lint/src/rules/composition.ts`.
 
 **Fix:** Replace `data-end` with `data-duration`. The compiler generates `data-end` from `data-duration` automatically.
 
+Moving or resizing a clip in Studio also removes its old `data-end`. If the clip had only a start and an end, Studio keeps its length when you move it.
+
 ### `deprecated_data_layer`
 
 **Error.** The legacy `data-layer` attribute is used.

@@ -1,7 +1,12 @@
 // Static resolver for relative `data-start` references (`data-start="intro"`), mirroring the runtime's
 // startResolver so lint, render and `timeline` agree on when a referenced clip starts.
 
-import { parseNumeric, parseStartExpression } from "./compositionContract.js";
+import {
+  parseNumeric,
+  parseStartExpression,
+  readClipTiming,
+  writeClipTiming,
+} from "./compositionContract.js";
 
 /** Minimal structural DOM shape the reference resolver needs. */
 export interface RefResolverEl {
@@ -37,6 +42,49 @@ function findReferenceTargetEl(
     }
   }
   return doc.getElementById(refId) ?? doc.querySelector(`[data-composition-id="${refId}"]`);
+}
+
+type ReferenceLookup = (doc: Document, clip: Element, id: string) => RefResolverEl | null;
+
+function clipsByAnchor(doc: Document, clips: Iterable<Element>, lookup: ReferenceLookup) {
+  const references = new Map<RefResolverEl, Element[]>();
+  for (const clip of clips) {
+    const start = parseStartExpression(clip.getAttribute("data-start"));
+    if (start?.kind !== "reference") continue;
+    const anchor = lookup(doc, clip, start.refId);
+    if (!anchor) continue;
+    const children = references.get(anchor) ?? [];
+    children.push(clip);
+    references.set(anchor, children);
+  }
+  return references;
+}
+
+/** A reference follows its anchor across edits. An end without a duration still supplies the length. */
+export function dependentClipEnds(
+  doc: Document,
+  anchors: readonly Element[],
+  clips: Iterable<Element> = doc.querySelectorAll("[data-start]"),
+  lookup: ReferenceLookup = (doc, clip, id) => findReferenceTargetEl(doc, id, clip),
+): Element[] {
+  const references = clipsByAnchor(doc, clips, lookup);
+  const pending = new Set(anchors);
+  const affected: Element[] = [];
+  for (const parent of pending) {
+    for (const child of references.get(parent) ?? []) {
+      if (pending.has(child)) continue;
+      pending.add(child);
+      if (child.hasAttribute("data-end") && readClipTiming(child).durationSource === "duration") {
+        affected.push(child);
+      }
+    }
+  }
+  return affected;
+}
+
+export function updateAnchoredClips(doc: Document, anchors: readonly Element[]): void {
+  if (!doc.querySelector("[data-end][data-duration]")) return;
+  for (const clip of dependentClipEnds(doc, anchors)) writeClipTiming(clip, {});
 }
 
 // Natural media length is unknown here, so as in the runtime an unknown-length target

@@ -9,8 +9,32 @@
  * batches style changes naturally). One SDK op is emitted per non-style op.
  */
 
-import type { EditOp } from "@hyperframes/sdk";
+import type { Composition, EditOp } from "@hyperframes/sdk";
 import type { PatchOperation } from "./sourcePatcher";
+
+export type TimingChange = {
+  hfId: string;
+  timingUpdate: { start?: number; duration?: number; trackIndex?: number };
+};
+
+/** A group can move the anchor first. Read lengths from the original selection. */
+export function snapshotTimingChanges(
+  session: Composition,
+  changes: TimingChange[],
+): TimingChange[] {
+  let ranges: ReturnType<Composition["getElementTimings"]> | undefined;
+  return changes.map((change) => {
+    const { hfId, timingUpdate } = change;
+    if (timingUpdate.start == null || timingUpdate.duration != null) return change;
+    const attrs = session.getElement(hfId)?.attributes;
+    if (attrs?.["data-end"] == null || attrs["data-duration"] != null) return change;
+    ranges ??= session.getElementTimings();
+    const range = ranges[hfId];
+    return range
+      ? { hfId, timingUpdate: { ...timingUpdate, duration: range.exitAt - range.enterAt } }
+      : change;
+  });
+}
 
 export function patchOpsToSdkEditOps(hfId: string, ops: PatchOperation[]): EditOp[] {
   const result: EditOp[] = [];

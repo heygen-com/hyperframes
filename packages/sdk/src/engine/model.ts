@@ -156,7 +156,11 @@ export function resolveScoped(document: Document, id: string): Element | null {
 }
 
 /** The player's lookup: an `id` in the clip's own scene, any `id`, a composition id. An hf-id comes last. */
-function resolveReferenceIdTarget(document: Document, el: Element, refId: string): Element | null {
+export function resolveReferenceIdTarget(
+  document: Document,
+  el: Element,
+  refId: string,
+): Element | null {
   const escaped = escapeHfId(refId);
   const scope = linkScopeOf(el);
   const idMatches = querySelectorAllDeep(document, `[id="${escaped}"]`);
