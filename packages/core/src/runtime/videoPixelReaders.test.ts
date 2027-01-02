@@ -1,5 +1,12 @@
-import { afterEach, expect, it, vi } from "vitest";
-import { noteVideoPixelReader, videoPixelReaders } from "./videoPixelReaders";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+
+// The list lasts as long as the page, so each test loads a page's worth of it.
+let noteVideoPixelReader: typeof import("./videoPixelReaders").noteVideoPixelReader;
+let videoPixelReaders: typeof import("./videoPixelReaders").videoPixelReaders;
+beforeEach(async () => {
+  vi.resetModules();
+  ({ noteVideoPixelReader, videoPixelReaders } = await import("./videoPixelReaders"));
+});
 
 afterEach(() => {
   document.body.innerHTML = "";
