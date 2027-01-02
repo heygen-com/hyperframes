@@ -1393,6 +1393,7 @@ async function captureSnapshotsFrom(
   const replaced: string[] = [];
   const warnings: string[] = [];
   const pageErrors: string[] = [];
+  const reportedPageErrors = new Set<string>();
   let unreadVideoFrames = 0;
   let completed = false;
   const numFrames = opts.frames ?? 5;
@@ -1450,6 +1451,7 @@ async function captureSnapshotsFrom(
               return;
             if (!pageErrors.includes(message)) pageErrors.push(message);
           });
+          await target.evaluateOnNewDocument(collectSwallowedSeekErrors);
           if (transitions === "as-render") await drawTransitionsAsRender(target);
           if (heldVideoIds.length > 0)
             await target.evaluateOnNewDocument(
@@ -1464,6 +1466,7 @@ async function captureSnapshotsFrom(
     let opened = await openPage(stageIsTilted ? "as-preview" : "as-render");
     const needsPreview = await onlyPreviewShowsTransitions(opened.page).catch(() => false);
     if (needsPreview && !opened.renderReadyTimedOut) {
+      await drainSwallowedSeekErrors(opened.page, pageErrors);
       await opened.browser.close().catch(() => {});
       opened = await openPage("as-preview");
     }
@@ -1472,7 +1475,8 @@ async function captureSnapshotsFrom(
     try {
       if (renderReadyTimedOut)
         throw await renderNotReadyError(page, opts.timeout ?? RENDER_READY_TIMEOUT_MS);
-      warnPageErrors(pageErrors, warnings);
+      await drainSwallowedSeekErrors(page, pageErrors);
+      warnPageErrors(pageErrors, warnings, reportedPageErrors);
       // Font verification — split into loaded / errored / unused. Only status
       // "error" is a real failure; a face still "unloaded"/"loading" after
       // document.fonts.ready + the settle wait was simply never requested by any
@@ -1775,10 +1779,11 @@ async function captureSnapshotsFrom(
       });
       completed = true;
     } finally {
+      await drainSwallowedSeekErrors(page, pageErrors);
       await chromeBrowser.close();
     }
   } finally {
-    warnPageErrors(pageErrors, warnings);
+    warnPageErrors(pageErrors, warnings, reportedPageErrors);
     try {
       if (server) await server.close();
     } finally {
@@ -1837,12 +1842,50 @@ interface CapturedSnapshots {
   elements?: ReadonlyMap<string, SnapshotFrameElements>;
 }
 
+// Runs in the page before its scripts: the runtime catches seek-time throws
+// (an onUpdate, say) before they reach pageerror, and reports them only to
+// __hf.onSwallowed, so collect the seek ones there for the warning below.
+function collectSwallowedSeekErrors(): void {
+  const win = window as unknown as {
+    __hf?: { onSwallowed?: (event: { label: string; error: unknown }) => void };
+    __hfSnapshotSeekErrors?: string[];
+  };
+  win.__hf = win.__hf || {};
+  const collected: string[] = [];
+  win.__hfSnapshotSeekErrors = collected;
+  const seekLabels = new Set([
+    "runtime.init.transport.seek",
+    "runtime.init.transport.adapter",
+    "runtime.adapters.seek-dispatch.site1",
+  ]);
+  win.__hf.onSwallowed = ({ label, error }) => {
+    if (!seekLabels.has(label)) return;
+    const message = error instanceof Error ? error.message : String(error ?? "unknown error");
+    if (!collected.includes(message)) collected.push(message);
+  };
+}
+
+async function drainSwallowedSeekErrors(page: Page, pageErrors: string[]): Promise<void> {
+  const messages = await page
+    .evaluate(
+      () =>
+        (window as unknown as { __hfSnapshotSeekErrors?: string[] }).__hfSnapshotSeekErrors ?? [],
+    )
+    .catch(() => [] as string[]);
+  for (const message of messages) {
+    if (!pageErrors.includes(message)) pageErrors.push(message);
+  }
+}
+
 // A script that throws before registering its timeline leaves background-only stills; name it.
-function warnPageErrors(pageErrors: string[], warnings: string[]): void {
+// Already-reported messages stay reported, so a load error recurring on a seek prints once.
+function warnPageErrors(pageErrors: string[], warnings: string[], reported: Set<string>): void {
   for (const message of pageErrors.splice(0)) {
+    if (reported.has(message)) continue;
+    reported.add(message);
     const warning =
-      `The page threw: ${message}. Anything the script builds after that point ` +
-      "is missing from these frames. Run hyperframes check for the full report.";
+      `The page threw: ${message}. Anything it builds or draws after that point ` +
+      "may be missing from these frames. Run hyperframes check for the full report.";
     warnings.push(warning);
     console.warn(`   ${c.warn("⚠")} ${terminalText(warning)}`);
   }
