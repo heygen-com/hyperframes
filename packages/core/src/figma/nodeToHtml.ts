@@ -189,25 +189,74 @@ function sideStrokeShadows(weights: number[], insideShare: number, color: string
   });
 }
 
+/** Figma paints the stroke of a frame that clips its content over its children, any other stroke under them. */
+function strokesOverChildren(node: FigmaNodeDocument): boolean {
+  return (
+    node.clipsContent === true && childDocuments(node).some((child) => child.visible !== false)
+  );
+}
+
+type StrokePart = "whole" | "inside" | "outside";
+
+interface StrokeCss {
+  outline: string[];
+  shadows: string[];
+}
+
+function drawOutline(
+  node: FigmaNodeDocument,
+  color: string,
+  width: number,
+  offset: number,
+): string[] {
+  if (width <= 0) return [];
+  const dashed = Array.isArray(node.strokeDashes) && node.strokeDashes.length > 0;
+  const css = `outline: ${round(width)}px ${dashed ? "dashed" : "solid"} ${color}`;
+  return offset === 0 ? [css] : [css, `outline-offset: ${round(offset)}px`];
+}
+
+/** The "inside" part is the whole outline too: the frame's own clip cuts that element to its box. */
+function outlineCss(node: FigmaNodeDocument, color: string, part: StrokePart): string[] {
+  const weight = typeof node.strokeWeight === "number" ? node.strokeWeight : 0;
+  const inside = weight * strokeInsideShare(node);
+  // Two touching halves leave a hairline on round corners, and two overlapping ones darken a translucent stroke.
+  if (part === "outside" && bakesBoundPaint(node, "strokes"))
+    return drawOutline(node, color, weight - inside, 0);
+  const share = { whole: weight, inside, outside: weight - inside }[part];
+  return share === 0 ? [] : drawOutline(node, color, weight, -inside);
+}
+
 /**
  * A stroke never moves layout in figma, but a CSS border would: children are
  * positioned from the inner edge of their parent's border. An outline follows
  * the corner radius and moves nothing. It has no per-side widths, so those
  * become shadows, returned for the node's one box-shadow declaration.
  */
-function strokeCss(node: FigmaNodeDocument, ctx: RenderContext, styles: string[]): string[] {
-  if (node.type === "TEXT") return [];
-  const color = strokeValue(node, ctx);
-  if (color === null) return [];
-  const insideShare = strokeInsideShare(node);
+function strokeCss(node: FigmaNodeDocument, ctx: RenderContext, part: StrokePart): StrokeCss {
+  const color = node.type === "TEXT" ? null : strokeValue(node, ctx);
+  if (color === null) return { outline: [], shadows: [] };
   const sides = sideWeights(node);
-  if (sides !== null) return sideStrokeShadows(sides, insideShare, color);
-  const weight = typeof node.strokeWeight === "number" ? node.strokeWeight : 0;
-  if (weight <= 0) return [];
-  const dashed = Array.isArray(node.strokeDashes) && node.strokeDashes.length > 0;
-  styles.push(`outline: ${round(weight)}px ${dashed ? "dashed" : "solid"} ${color}`);
-  if (insideShare > 0) styles.push(`outline-offset: ${round(-weight * insideShare)}px`);
-  return [];
+  if (sides === null) return { outline: outlineCss(node, color, part), shadows: [] };
+  const shadows = sideStrokeShadows(sides, strokeInsideShare(node), color).filter(
+    (shadow) => part === "whole" || shadow.startsWith("inset") === (part === "inside"),
+  );
+  return { outline: [], shadows };
+}
+
+/** Without this layer, a child that reaches the frame's edge, such as a full-width photo in a card, hides the border. */
+function strokeOverlayHtml(node: FigmaNodeDocument, ctx: RenderContext): string[] {
+  if (!strokesOverChildren(node)) return [];
+  const { outline, shadows } = strokeCss(node, ctx, "inside");
+  if (outline.length + shadows.length === 0) return [];
+  const styles = [
+    "position: absolute",
+    "inset: 0",
+    "border-radius: inherit",
+    "pointer-events: none",
+    ...outline,
+    ...(shadows.length > 0 ? [`box-shadow: ${shadows.join(", ")}`] : []),
+  ];
+  return [`<div data-figma-stroke="" style="${escapeHtml(styles.join("; "))}"></div>`];
 }
 
 function effectsCss(node: FigmaNodeDocument, styles: string[], strokeShadows: string[]): void {
@@ -435,7 +484,9 @@ function decorationCss(node: FigmaNodeDocument, ctx: RenderContext, rasterized: 
       styles.push(bg.includes("gradient(") ? `background: ${bg}` : `background-color: ${bg}`);
     }
     cornerAndClipCss(node, styles);
-    strokeShadows = strokeCss(node, ctx, styles);
+    const stroke = strokeCss(node, ctx, strokesOverChildren(node) ? "outside" : "whole");
+    styles.push(...stroke.outline);
+    strokeShadows = stroke.shadows;
   }
   opacityCss(node, styles);
   effectsCss(node, styles, strokeShadows);
@@ -457,6 +508,7 @@ function renderChildren(
     const rendered = renderNodeHtml(child, ctx, false, depth + 1, parentBox);
     if (rendered.length > 0) childHtml.push(rendered);
   }
+  childHtml.push(...strokeOverlayHtml(node, ctx));
   return childHtml.length > 0 ? `\n${childHtml.join("\n")}\n` : "";
 }
 

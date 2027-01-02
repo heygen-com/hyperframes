@@ -151,7 +151,7 @@ Import tokens **before** components. That's what lets an imported component's co
 hyperframes figma component 'https://www.figma.com/design/KEY/Title?node-id=10-20'
 ```
 
-The frame's node tree becomes editable HTML at exact Figma geometry, packaged under `compositions/components/<name>/`. A name with letters that folder names can't hold, such as Korean or Japanese, gets the node ID added (`node-10-20`). Vector and boolean-op nodes that don't map to clean HTML auto-rasterize through the asset path. A layer with a visible photo fill imports as one image, including any tint over the photo. Its colors and children are part of that image. Solid borders keep their width, position, dashes and sides without moving the layer's children.
+The frame's node tree becomes editable HTML at exact Figma geometry, packaged under `compositions/components/<name>/`. A name with letters that folder names can't hold, such as Korean or Japanese, gets the node ID added (`node-10-20`). Vector and boolean-op nodes that don't map to clean HTML auto-rasterize through the asset path. A layer with a visible photo fill imports as one image, including any tint over the photo. Its colors and children are part of that image. Solid borders keep their width, position, dashes and sides without moving the layer's children. When a frame clips its content, its border is drawn over the children, as in Figma.
 
 Colors bound to a Figma variable resolve against your imported tokens:
 

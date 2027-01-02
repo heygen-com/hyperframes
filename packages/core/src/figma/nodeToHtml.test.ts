@@ -672,4 +672,63 @@ describe("nodeToHtml strokes", () => {
     expect(baked.html).toContain('data-figma-unresolved="strokes"');
     expect(baked.html).not.toContain("var(");
   });
+
+  const card = (over: Partial<FigmaNodeDocument>) =>
+    nodeToHtml(
+      stroked({
+        type: "FRAME",
+        name: "Card",
+        clipsContent: true,
+        cornerRadius: 8,
+        children: [
+          {
+            id: "4:2",
+            name: "Photo",
+            type: "RECTANGLE",
+            absoluteBoundingBox: BOX(0, 0, 200, 60),
+          },
+        ],
+        ...over,
+      }),
+      NONE,
+    ).html;
+  const OVERLAY = "position: absolute; inset: 0; border-radius: inherit; pointer-events: none";
+
+  it.each([
+    [{ strokeAlign: "INSIDE" }, undefined, `outline: 2px solid ${BLUE}; outline-offset: -2px`],
+    [
+      { strokeAlign: "CENTER" },
+      `outline: 2px solid ${BLUE}; outline-offset: -1px`,
+      `outline: 2px solid ${BLUE}; outline-offset: -1px`,
+    ],
+    [
+      { strokeAlign: "CENTER", strokes: [{ ...SOLID_BLUE, opacity: 0.5 }] },
+      "outline: 1px solid rgba(0, 102, 255, 0.5)",
+      "outline: 2px solid rgba(0, 102, 255, 0.5); outline-offset: -1px",
+    ],
+    [{ strokeAlign: "OUTSIDE" }, `outline: 2px solid ${BLUE}`, undefined],
+    [
+      {
+        strokeAlign: "CENTER",
+        individualStrokeWeights: { top: 0, right: 0, bottom: 2, left: 0 },
+      },
+      `box-shadow: 0px 1px 0px ${BLUE}`,
+      `box-shadow: inset 0px -1px 0px ${BLUE}`,
+    ],
+  ])("draws the stroke of a clipping frame over its children for %j", (over, own, overlay) => {
+    const html = card(over);
+    const frameStyle = html.match(/style="([^"]*)"/)?.[1];
+    expect(frameStyle?.match(/(?:outline|box-shadow).*/)?.[0]).toBe(own);
+    const last = html.match(
+      /id="photo".*\n<div data-figma-stroke="" style="([^"]*)"><\/div>\n<\/div>$/,
+    );
+    expect(last?.[1]).toBe(overlay && `${OVERLAY}; ${overlay}`);
+  });
+
+  it.each([{ clipsContent: false }, { children: [] }, { strokes: [] }])(
+    "adds no layer over the children for %j",
+    (over) => {
+      expect(card(over)).not.toContain("data-figma-stroke");
+    },
+  );
 });
