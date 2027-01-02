@@ -49,7 +49,7 @@ import {
   cloneCaptureWarnings,
   createCaptureSession,
   getEncoderPreset,
-  initTransparentBackground,
+  initLayeredBackground,
   initializeSession,
 } from "@hyperframes/engine";
 import { spawnCaptureEncoder } from "./captureEncoder.js";
@@ -270,7 +270,10 @@ export async function runCaptureHdrStage(
     await withinInitBudget(initializeSession(domSession), domSession);
     assertNotAborted();
     lastBrowserConsole = domSession.browserConsoleBuffer;
-    await initTransparentBackground(domSession.page, { clearCompositionRoot: true });
+    await initLayeredBackground(domSession.page, {
+      hdr: hasHdrContent,
+      keepsAlpha: plan.needsAlpha,
+    });
 
     // ── Scene detection for shader transitions ──────────────────────────
     const transitionRanges = await readTransitionRanges(
@@ -377,6 +380,7 @@ export async function runCaptureHdrStage(
         height,
         fps: fpsToNumber(job.config.fps),
         compositeTransfer,
+        keepsBackground: !hasHdrContent,
         nativeHdrImageIds,
         hdrImageBuffers,
         hdrImageTransferCache,

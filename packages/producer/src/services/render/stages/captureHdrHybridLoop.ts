@@ -31,7 +31,7 @@ import {
   createFrameReorderBuffer,
   crossfade,
   distributeFramesInterleaved,
-  initTransparentBackground,
+  initLayeredBackground,
   initializeSession,
   isPageBusyOnly,
   sessionFailure,
@@ -357,7 +357,13 @@ async function launchExtraWorkerSessions(
   count: number,
   input: Pick<
     HybridLoopInput,
-    "fileServer" | "framesDir" | "buildCaptureOptions" | "createRenderVideoFrameInjector" | "cfg"
+    | "hdrCompositeCtx"
+    | "alphaRgba"
+    | "fileServer"
+    | "framesDir"
+    | "buildCaptureOptions"
+    | "createRenderVideoFrameInjector"
+    | "cfg"
   >,
   workerSessions: CaptureSession[],
 ): Promise<void> {
@@ -374,7 +380,10 @@ async function launchExtraWorkerSessions(
       workerSessions.push(s);
       try {
         await initializeSession(s);
-        await initTransparentBackground(s.page, { clearCompositionRoot: true });
+        await initLayeredBackground(s.page, {
+          hdr: !input.hdrCompositeCtx.keepsBackground,
+          keepsAlpha: input.alphaRgba !== undefined,
+        });
       } catch (error) {
         throw sessionFailure(s, error);
       }

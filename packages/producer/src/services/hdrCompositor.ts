@@ -26,6 +26,9 @@ import {
   TRANSITIONS,
   captureAlphaPng,
   applyDomLayerMask,
+  applySceneAloneMask,
+  applySceneMask,
+  removeSceneMask,
   removeDomLayerMask,
   decodePng,
   blitRgba8OverRgb48le,
@@ -652,6 +655,7 @@ export interface HdrCompositeContext {
   height: number;
   fps: number;
   compositeTransfer: CompositeTransfer;
+  keepsBackground: boolean;
   nativeHdrImageIds: Set<string>;
   hdrImageBuffers: Map<string, HdrImageBuffer>;
   hdrImageTransferCache: HdrImageTransferCache;
@@ -697,21 +701,27 @@ function decodeLayerPng(png: Buffer, width: number, height: number): Uint8Array 
   return layer.data;
 }
 
+interface PageMask {
+  apply(page: CaptureSession["page"]): Promise<void>;
+  remove(page: CaptureSession["page"]): Promise<void>;
+}
+
+const layerMask = (showIds: string[], hideIds: string[]): PageMask => ({
+  apply: (page) => applyDomLayerMask(page, showIds, hideIds),
+  remove: (page) => removeDomLayerMask(page, hideIds),
+});
+
 async function captureMaskedPng(
   ctx: HdrCompositeContext,
-  showIds: string[],
-  hideIds: string[],
+  mask: PageMask,
   hdrPerf?: HdrPerfCollector,
 ): Promise<Buffer> {
   const { domSession, width, height, log } = ctx;
   const { page } = domSession;
-  const removeMask = () =>
-    timeHdrPhaseAsync(hdrPerf, "domMaskRemoveMs", () => removeDomLayerMask(page, hideIds));
+  const removeMask = () => timeHdrPhaseAsync(hdrPerf, "domMaskRemoveMs", () => mask.remove(page));
   let png: Buffer;
   try {
-    await timeHdrPhaseAsync(hdrPerf, "domMaskApplyMs", () =>
-      applyDomLayerMask(page, showIds, hideIds),
-    );
+    await timeHdrPhaseAsync(hdrPerf, "domMaskApplyMs", () => mask.apply(page));
     png = await timeHdrPhaseAsync(hdrPerf, "domScreenshotMs", () =>
       captureAlphaPng(page, width, height, domSession.options?.onScreenshotRetry),
     );
@@ -739,11 +749,60 @@ async function captureHdrCoverage(
   const { page } = domSession;
   const hideIds = allElementIds.filter((other) => other !== id);
   await seekAndInject(page, time, beforeCaptureHook, hdrPerf, "domLayerSeekMs", "domLayerInjectMs");
-  const png = await captureMaskedPng(ctx, [id], hideIds);
+  const png = await captureMaskedPng(ctx, layerMask([id], hideIds));
   const data = decodeLayerPng(png, width, height);
   const coverage: AlphaPlane = new Uint16Array(width * height);
   for (let i = 0; i < coverage.length; i++) coverage[i] = (data[i * 4 + 3] ?? 0) * 257;
   return coverage;
+}
+
+interface SceneOfTransition {
+  sceneId: string;
+  otherSceneId: string;
+}
+
+const PLAIN_PAGE: PageMask = { apply: async () => {}, remove: async () => {} };
+const sceneAlone = ({ sceneId }: SceneOfTransition): PageMask => ({
+  apply: (page) => applySceneAloneMask(page, sceneId),
+  remove: removeSceneMask,
+});
+const sceneOverPage = ({ sceneId, otherSceneId }: SceneOfTransition): PageMask => ({
+  apply: (page) => applySceneMask(page, sceneId, otherSceneId),
+  remove: removeSceneMask,
+});
+
+function coversFrame(rgba: Uint8Array): boolean {
+  for (let i = 3; i < rgba.length; i += 4) if (rgba[i] !== 255) return false;
+  return true;
+}
+
+/** An SDR frame is the page itself; given a scene, that scene, over what lies under it where it shows. */
+export async function drawPage(
+  ctx: HdrCompositeContext,
+  canvas: Buffer,
+  time: number,
+  alpha?: AlphaPlane,
+  scene?: SceneOfTransition,
+): Promise<void> {
+  const { domSession, width, height, hdrPerf } = ctx;
+  await seekAndInject(
+    domSession.page,
+    time,
+    ctx.beforeCaptureHook,
+    hdrPerf,
+    "domLayerSeekMs",
+    "domLayerInjectMs",
+  );
+  const capture = async (mask: PageMask) => {
+    if (hdrPerf) hdrPerf.domLayerCaptures += 1;
+    const png = await captureMaskedPng(ctx, mask, hdrPerf);
+    return timeHdrPhase(hdrPerf, "domPngDecodeMs", () => decodeLayerPng(png, width, height));
+  };
+  let rgba = await capture(scene ? sceneAlone(scene) : PLAIN_PAGE);
+  if (scene && !coversFrame(rgba)) rgba = await capture(sceneOverPage(scene));
+  timeHdrPhase(hdrPerf, "domBlitMs", () =>
+    blitRgba8OverRgb48le(rgba, canvas, width, height, ctx.compositeTransfer, alpha),
+  );
 }
 
 // ─── Per-frame compositor ──────────────────────────────────────────────────
@@ -970,7 +1029,7 @@ export async function compositeHdrFrame(
         "domLayerInjectMs",
       );
 
-      const domPng = await captureMaskedPng(ctx, showIds, hideIds, hdrPerf);
+      const domPng = await captureMaskedPng(ctx, layerMask(showIds, hideIds), hdrPerf);
       const domRgba = timeHdrPhase(hdrPerf, "domPngDecodeMs", () =>
         decodeLayerPng(domPng, width, height),
       );

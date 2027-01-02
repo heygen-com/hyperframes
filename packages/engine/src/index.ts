@@ -241,6 +241,7 @@ export {
   cdpSessionCache,
   probeBeginFrameLiveness,
   initTransparentBackground,
+  initLayeredBackground,
   capturesAlpha,
   captureAlphaPng,
   applyDomLayerMask,
@@ -248,6 +249,7 @@ export {
   DOM_LAYER_MASK_STYLE_ID,
   type BeginFrameResult,
 } from "./services/screenshotService.js";
+export { applySceneAloneMask, applySceneMask, removeSceneMask } from "./services/sceneMask.js";
 
 // ── Encoding ───────────────────────────────────────────────────────────────────
 export {

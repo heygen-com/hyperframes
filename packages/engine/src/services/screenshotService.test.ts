@@ -17,6 +17,7 @@ import {
   injectVideoFramesBatch,
   syncVideoFrameVisibility,
   shouldDefaultCaptureBeyondViewport,
+  initLayeredBackground,
   initTransparentBackground,
   capturesAlpha,
   DOM_LAYER_MASK_STYLE_ID,
@@ -367,6 +368,28 @@ describe("initTransparentBackground", () => {
       await initTransparentBackground(page, { clearCompositionRoot: true });
       const style = document.getElementById("__hf_transparent_bg__");
       expect(style?.textContent).toContain("[data-composition-id]");
+    } finally {
+      restore();
+    }
+  });
+
+  it.each([
+    [
+      "an HDR film gives up its roots' backgrounds",
+      { hdr: true, keepsAlpha: false },
+      "html,body,[data-composition-id]{",
+    ],
+    ["an alpha export gives up html/body alone", { hdr: false, keepsAlpha: true }, "html,body{"],
+    ["an opaque film keeps every background", { hdr: false, keepsAlpha: false }, undefined],
+  ])("layered: %s", async (_label, film, cleared) => {
+    const { page, document, send, restore } = makeFakePageWithDom();
+    try {
+      await initLayeredBackground(page, film);
+      const style = document.getElementById("__hf_transparent_bg__")?.textContent ?? undefined;
+      expect(style?.slice(0, style.indexOf("{") + 1)).toBe(cleared);
+      expect(send).toHaveBeenCalledWith("Emulation.setDefaultBackgroundColorOverride", {
+        color: { r: 0, g: 0, b: 0, a: 0 },
+      });
     } finally {
       restore();
     }

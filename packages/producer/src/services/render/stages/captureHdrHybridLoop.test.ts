@@ -17,7 +17,7 @@ vi.mock("@hyperframes/engine", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@hyperframes/engine")>()),
   createCaptureSession: vi.fn(async () => ({ page: {} })),
   initializeSession: vi.fn(async () => {}),
-  initTransparentBackground: vi.fn(async () => {}),
+  initLayeredBackground: vi.fn(async () => {}),
   closeCaptureSession: vi.fn(async () => {}),
 }));
 vi.mock("./captureHdrFrameShared.js", async (importOriginal) => ({
@@ -81,6 +81,7 @@ function loopInput(overrides: {
     height: 1,
     totalFrames,
     nativeHdrIds: new Set<string>(),
+    keepsBackground: true,
     nativeHdrImageIds: new Set<string>(),
     hdrCompositeCtx: {},
     hdrPerf: undefined,
